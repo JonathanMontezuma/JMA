@@ -103,13 +103,32 @@ jobs:
 
           root = Path(os.environ["WORKSPACE_ROOT"])
           targets = ("CartLine", "Receipt")
+
+          # 1. Abrir visibilidad de declaraciones de CartLine / Receipt
           pat_decl = re.compile(
               r'\b(?:private|internal)(\s+(?:data|sealed|value|inner)?\s*(?:class|interface|object|fun)\s+(?:' +
               '|'.join(targets) + r')\b)'
           )
+
+          # 2. Abrir funciones private/internal en PosDb.kt (y archivos .kt) que devuelvan o usen CartLine/Receipt
+          pat_fun_sig = re.compile(
+              r'(?m)^([ \t]*)(?:private|internal)([ \t]+(?:override[ \t]+|suspend[ \t]+|inline[ \t]+)*(?:fun\b[\s\S]*?\)\s*(?::\s*(?:List<)?(?:' +
+              '|'.join(targets) + r')\b[\s\S]*?)?\{))'
+          )
+
           for kt in root.rglob("*.kt"):
               txt = kt.read_text(encoding="utf-8", errors="ignore")
               new_txt = pat_decl.sub(r'\1', txt)
+
+              if kt.name == "PosDb.kt" or any(t in new_txt for t in targets):
+                  new_txt = pat_fun_sig.sub(r'\1\2', new_txt)
+                  if kt.name == "PosDb.kt":
+                      new_txt = re.sub(
+                          r'(?m)^([ \t]*)(?:private|internal)([ \t]+(?:suspend[ \t]+)?fun[ \t]+)',
+                          r'\1\2',
+                          new_txt
+                      )
+
               if kt.name == "MainActivity.kt":
                   lines = new_txt.splitlines(keepends=True)
                   fixed = []
@@ -118,6 +137,7 @@ jobs:
                           line = re.sub(r'^(\s*)fun\s+', r'\1private fun ', line)
                       fixed.append(line)
                   new_txt = "".join(fixed)
+
               if new_txt != txt:
                   kt.write_text(new_txt, encoding="utf-8")
           PY
@@ -167,7 +187,7 @@ jobs:
           set -e
           if [ "$RC" -ne 0 ]; then
             echo "=== PRIMEROS ERRORES KOTLIN ==="
-            grep -E "e: |error:|cannot find|Unresolved|exposes" /tmp/gradle.log | head -n 30 || true
+            grep -E "e: |error:|cannot find|Unresolved|exposes|private in" /tmp/gradle.log | head -n 30 || true
             exit "$RC"
           fi
 
