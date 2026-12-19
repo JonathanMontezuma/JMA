@@ -96,8 +96,31 @@ jobs:
             fi
           done
 
-          find "$PROJECT_DIR" -name "*.kt" -exec sed -i -E \
-            's/\bprivate (data )?(class|interface|object|fun) (CartLine\b)/\1\2 \3/g; s/\binternal (data )?(class|interface|object|fun) (CartLine\b)/\1\2 \3/g' {} +
+          export WORKSPACE_ROOT="$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          root = Path(os.environ["WORKSPACE_ROOT"])
+          targets = ("CartLine", "Receipt")
+          pat_decl = re.compile(
+              r'\b(?:private|internal)(\s+(?:data|sealed|value|inner)?\s*(?:class|interface|object|fun)\s+(?:' +
+              '|'.join(targets) + r')\b)'
+          )
+          for kt in root.rglob("*.kt"):
+              txt = kt.read_text(encoding="utf-8", errors="ignore")
+              new_txt = pat_decl.sub(r'\1', txt)
+              if kt.name == "MainActivity.kt":
+                  lines = new_txt.splitlines(keepends=True)
+                  fixed = []
+                  for line in lines:
+                      if re.match(r'^\s*fun\s+.*(?:' + '|'.join(targets) + r')', line):
+                          line = re.sub(r'^(\s*)fun\s+', r'\1private fun ', line)
+                      fixed.append(line)
+                  new_txt = "".join(fixed)
+              if new_txt != txt:
+                  kt.write_text(new_txt, encoding="utf-8")
+          PY
 
           cat <<'EOF' > /tmp/jvm17.init.gradle
           gradle.allprojects { project ->
@@ -138,7 +161,15 @@ jobs:
             gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
           fi
           chmod +x "$PROJECT_DIR/gradlew"
-          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" --init-script /tmp/jvm17.init.gradle assembleDebug --stacktrace
+          set +e
+          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" --init-script /tmp/jvm17.init.gradle assembleDebug --stacktrace | tee /tmp/gradle.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "=== PRIMEROS ERRORES KOTLIN ==="
+            grep -E "e: |error:|cannot find|Unresolved|exposes" /tmp/gradle.log | head -n 30 || true
+            exit "$RC"
+          fi
 
       - name: Empaquetar APK
         run: |
