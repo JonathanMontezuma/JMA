@@ -96,15 +96,29 @@ jobs:
             fi
           done
 
+          for g in $(find "$GITHUB_WORKSPACE" -maxdepth 5 \( -name "build.gradle.kts" -o -name "build.gradle" \) 2>/dev/null); do
+            [ -f "$g" ] || continue
+            sed -i 's/JavaVersion\.VERSION_1_8/JavaVersion.VERSION_17/g; s/JavaVersion\.VERSION_11/JavaVersion.VERSION_17/g; s/jvmTarget = "1\.8"/jvmTarget = "17"/g; s/jvmTarget = '\''1\.8'\''/jvmTarget = "17"/g' "$g" || true
+          done
+
           cat <<'EOF' > /tmp/jvm17.init.gradle
-          import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
           gradle.beforeProject { project ->
             project.tasks.withType(JavaCompile).configureEach {
               sourceCompatibility = JavaVersion.VERSION_17
               targetCompatibility = JavaVersion.VERSION_17
             }
-            project.tasks.withType(KotlinCompile).configureEach {
-              kotlinOptions.jvmTarget = "17"
+            project.tasks.configureEach { task ->
+              if (task.name.toLowerCase().contains('compile') && task.name.toLowerCase().contains('kotlin')) {
+                if (task.hasProperty('kotlinOptions')) {
+                  task.kotlinOptions.jvmTarget = '17'
+                }
+                if (task.hasProperty('compilerOptions') && task.compilerOptions.hasProperty('jvmTarget')) {
+                  try {
+                    def cls = task.compilerOptions.jvmTarget.getClass()
+                    task.compilerOptions.jvmTarget.set(Enum.valueOf(cls, 'JVM_17'))
+                  } catch (ignored) {}
+                }
+              }
             }
           }
           EOF
