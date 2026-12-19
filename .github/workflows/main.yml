@@ -96,26 +96,34 @@ jobs:
             fi
           done
 
-          for g in $(find "$GITHUB_WORKSPACE" -maxdepth 5 \( -name "build.gradle.kts" -o -name "build.gradle" \) 2>/dev/null); do
-            [ -f "$g" ] || continue
-            sed -i 's/JavaVersion\.VERSION_1_8/JavaVersion.VERSION_17/g; s/JavaVersion\.VERSION_11/JavaVersion.VERSION_17/g; s/jvmTarget = "1\.8"/jvmTarget = "17"/g; s/jvmTarget = '\''1\.8'\''/jvmTarget = "17"/g' "$g" || true
-          done
-
           cat <<'EOF' > /tmp/jvm17.init.gradle
-          gradle.beforeProject { project ->
-            project.tasks.withType(JavaCompile).configureEach {
-              sourceCompatibility = JavaVersion.VERSION_17
-              targetCompatibility = JavaVersion.VERSION_17
-            }
-            project.tasks.configureEach { task ->
-              if (task.name.toLowerCase().contains('compile') && task.name.toLowerCase().contains('kotlin')) {
-                if (task.hasProperty('kotlinOptions')) {
-                  task.kotlinOptions.jvmTarget = '17'
-                }
-                if (task.hasProperty('compilerOptions') && task.compilerOptions.hasProperty('jvmTarget')) {
+          gradle.allprojects { project ->
+            project.afterEvaluate { p ->
+              if (p.extensions.findByName('android') != null) {
+                try {
+                  p.android.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                  p.android.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                } catch (ignored) {}
+              }
+              p.tasks.configureEach { task ->
+                if (task.name.startsWith('compile') && task.name.endsWith('JavaWithJavac')) {
                   try {
-                    def cls = task.compilerOptions.jvmTarget.getClass()
-                    task.compilerOptions.jvmTarget.set(Enum.valueOf(cls, 'JVM_17'))
+                    task.sourceCompatibility = '17'
+                    task.targetCompatibility = '17'
+                  } catch (ignored) {}
+                }
+                if (task.name.startsWith('compile') && task.name.endsWith('Kotlin')) {
+                  try {
+                    if (task.hasProperty('kotlinOptions')) {
+                      task.kotlinOptions.jvmTarget = '17'
+                    }
+                  } catch (ignored) {}
+                  try {
+                    if (task.hasProperty('compilerOptions') && task.compilerOptions.hasProperty('jvmTarget')) {
+                      def t = task.compilerOptions.jvmTarget
+                      def enumClass = Class.forName('org.jetbrains.kotlin.gradle.dsl.JvmTarget')
+                      t.set(Enum.valueOf(enumClass, 'JVM_17'))
+                    }
                   } catch (ignored) {}
                 }
               }
