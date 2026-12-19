@@ -96,6 +96,9 @@ jobs:
             fi
           done
 
+          find "$PROJECT_DIR" -name "*.kt" -exec sed -i -E \
+            's/\bprivate (data )?(class|interface|object|fun) (CartLine\b)/\1\2 \3/g; s/\binternal (data )?(class|interface|object|fun) (CartLine\b)/\1\2 \3/g' {} +
+
           cat <<'EOF' > /tmp/jvm17.init.gradle
           gradle.allprojects { project ->
             project.afterEvaluate { p ->
