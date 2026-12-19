@@ -1,0 +1,375 @@
+name: JMA Montezuma APK (main)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Inspeccionar y descomprimir paquetes
+        run: |
+          set -e
+          mkdir -p extracted
+          for f in $(find . -maxdepth 1 -type f ! -name "*.yml" ! -name "*.yaml" ! -name "*.md"); do
+            if file "$f" 2>/dev/null | grep -qi "zip archive"; then
+              unzip -qo "$f" -d extracted || true
+            fi
+          done
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Configurar Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+
+      - name: Configurar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Bootstrap Gradle, ícono, POS completo y compilar APK
+        run: |
+          set -e
+          PROJECT_DIR=$(find extracted -maxdepth 4 -name "settings.gradle*" -printf "%h\n" | head -n 1)
+          if [ -z "$PROJECT_DIR" ]; then
+            if ls settings.gradle* >/dev/null 2>&1; then
+              PROJECT_DIR="."
+            else
+              PROJECT_DIR="$GITHUB_WORKSPACE/extracted/jma_bootstrap"
+              mkdir -p "$PROJECT_DIR/app/src/main/java/com/jma/montezuma" "$PROJECT_DIR/gradle/wrapper"
+
+              cat <<'EOF' > "$PROJECT_DIR/settings.gradle.kts"
+              pluginManagement {
+                  repositories { google(); mavenCentral(); gradlePluginPortal() }
+              }
+              dependencyResolutionManagement {
+                  repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                  repositories { google(); mavenCentral() }
+              }
+              rootProject.name = "JMA"
+              include(":app")
+              EOF
+
+              cat <<'EOF' > "$PROJECT_DIR/build.gradle.kts"
+              plugins {
+                  id("com.android.application") version "8.5.2" apply false
+                  id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+              }
+              EOF
+
+              cat <<'EOF' > "$PROJECT_DIR/app/build.gradle.kts"
+              plugins {
+                  id("com.android.application")
+                  id("org.jetbrains.kotlin.android")
+              }
+              android {
+                  namespace = "com.jma.montezuma"
+                  compileSdk = 35
+                  defaultConfig {
+                      applicationId = "com.jma.montezuma"
+                      minSdk = 26
+                      targetSdk = 35
+                      versionCode = 1
+                      versionName = "0.7.1"
+                  }
+                  compileOptions {
+                      sourceCompatibility = JavaVersion.VERSION_17
+                      targetCompatibility = JavaVersion.VERSION_17
+                  }
+                  kotlinOptions { jvmTarget = "17" }
+                  buildFeatures { compose = true }
+                  composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+              }
+              dependencies {
+                  implementation("androidx.core:core-ktx:1.13.1")
+                  implementation("androidx.activity:activity-compose:1.9.2")
+                  implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+                  implementation("androidx.compose.ui:ui")
+                  implementation("androidx.compose.material3:material3")
+                  implementation("androidx.compose.material:material-icons-extended")
+              }
+              EOF
+
+              cat <<'EOF' > "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+              <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                  <application
+                      android:label="JMA Montezuma"
+                      android:icon="@mipmap/ic_launcher"
+                      android:roundIcon="@mipmap/ic_launcher_round"
+                      android:theme="@android:style/Theme.Material.NoActionBar">
+                      <activity android:name=".MainActivity" android:exported="true">
+                          <intent-filter>
+                              <action android:name="android.intent.action.MAIN" />
+                              <category android:name="android.intent.category.LAUNCHER" />
+                          </intent-filter>
+                      </activity>
+                  </application>
+              </manifest>
+              EOF
+
+              gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
+            fi
+          fi
+
+          cd "$PROJECT_DIR"
+
+          ICON_SRC=""
+          for candidate in \
+            "$GITHUB_WORKSPACE/assets/jma_icon.png" \
+            $(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \( -iname "*jma*.png" -o -iname "*logo*.png" \) 2>/dev/null | head -n 1) \
+            $(find . -type f \( -iname "*jma*.png" -o -iname "*logo*.png" -o -iname "*icon*.png" \) 2>/dev/null | head -n 1)
+          do
+            if [ -n "$candidate" ] && [ -f "$candidate" ]; then ICON_SRC="$candidate"; break; fi
+          done
+          if [ -z "$ICON_SRC" ]; then
+            mkdir -p /tmp/jma_fallback
+            ICON_SRC="/tmp/jma_fallback/jma_icon.png"
+            python3 - <<'PYEOF'
+          import base64
+          from pathlib import Path
+          Path("/tmp/jma_fallback/jma_icon.png").write_bytes(base64.b64decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+          ))
+          PYEOF
+          fi
+
+          rm -rf app/src/main/res/mipmap-*
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p "app/src/main/res/mipmap-$d"
+            for name in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
+              cp "$ICON_SRC" "app/src/main/res/mipmap-$d/$name"
+            done
+          done
+          mkdir -p app/src/main/res/drawable
+          cp "$ICON_SRC" "app/src/main/res/drawable/jma_logo.png"
+
+          python3 - <<'PYEOF'
+          from pathlib import Path
+
+          base = Path("app/src/main/java/com/jma/montezuma")
+          (base / "model").mkdir(parents=True, exist_ok=True)
+          (base / "ui").mkdir(parents=True, exist_ok=True)
+
+          (base / "model/PosModels.kt").write_text("""package com.jma.montezuma.model
+
+          enum class RolPersonal(val etiqueta: String) {
+              ADMIN("Administrador"),
+              VENDEDOR("Vendedor")
+          }
+
+          data class CuentaPersonal(
+              val nombre: String,
+              val usuario: String,
+              val rol: RolPersonal,
+              val activo: Boolean = true
+          )
+
+          data class VarianteArticulo(
+              val nombre: String = "Estándar",
+              val precioVenta: Double = 0.0,
+              val precioCoste: Double = 0.0,
+              val existencias: Int = 0,
+              val seguimientoBeneficios: Boolean = false,
+              val alertaFaltaStock: Boolean = false,
+              val descuentoAutoVenta: Boolean = true,
+              val codigoBarras: String = "",
+              val seguimientoVencimiento: Boolean = false,
+              val agregarImpuesto: Boolean = false,
+              val notasInternas: String = "",
+              val modificadores: Boolean = false,
+              val receta: Boolean = false,
+              val espacios: Boolean = false,
+              val etiquetas: Boolean = false,
+              val compararMrp: Double? = null
+          )
+
+          data class ArticuloPos(
+              val id: Long,
+              val nombre: String,
+              val categoria: String,
+              val modoVenta: String = "Vender por unidad",
+              val favorito: Boolean = false,
+              val variantes: List<VarianteArticulo> = listOf(VarianteArticulo())
+          )
+
+          data class ConfigReciboJma(
+              val nombreNegocio: String = "SUPER jMA",
+              val telefono: String = "+50764767069",
+              val mostrarTelefono: Boolean = false,
+              val direccion: String = "casas los olivos Star, Comarca Ngobe Bugle, Barranco",
+              val mostrarDireccion: Boolean = true,
+              val comprobanteAuxiliar: String = "DGI Comprobante auxiliar, factura de operación",
+              val mostrarComprobante: Boolean = true,
+              val sitioWeb: String = "",
+              val mostrarSitioWeb: Boolean = true,
+              val tituloRecibo: String = "FACTURA",
+              val mostrarLogo: Boolean = true,
+              val tokenKotDiario: Boolean = false,
+              val mostrarPrecioLista: Boolean = true,
+              val etiquetaPrecioLista: String = "Precio de etiqueta",
+              val mostrarPrecioUnitario: Boolean = true,
+              val mostrarAhorroTotal: Boolean = true,
+              val plantillaAhorro: String = "Estimado clientes te ahorraste #total En esta compra, gracias por preferirnos.",
+              val mostrarCajero: Boolean = true,
+              val mostrarTelefonoCliente: Boolean = true,
+              val mostrarDireccionCliente: Boolean = true,
+              val notaAgradecimiento: String = "¡Estimado clientes agradecemos sus visitas!",
+              val usarIdiomaApp: Boolean = true,
+              val mostrarRecuentoArticulos: Boolean = true,
+              val mostrarCambio: Boolean = true,
+              val mostrarDetallesPago: Boolean = true,
+              val ordenarPorPedido: Boolean = false,
+              val plantillaMensaje: String = "Estimado Clientes, Les Hacemos Constar Con Su Comprobante Válido En Esta Compra Por La Suma De #total En Este Local, Para Obtener Su Comprobante Digital, Acceder Al Enlace Y Obtenga Una Copia, En Caso Dado Algún Error Cometido Por Nuestro Sistema, Favor Haznolo Saber. Muchas Gracias",
+              val appWhatsapp: String = "WhatsApp"
+          )
+          """, encoding="utf-8")
+
+          (base / "ui/JmaTheme.kt").write_text("""package com.jma.montezuma.ui
+
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.lightColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.graphics.Color
+
+          val JmaBlue = Color(0xFF1E56D6)
+          val JmaBg = Color(0xFFF1F2F5)
+          val JmaGreen = Color(0xFF4CAF50)
+          val JmaRed = Color(0xFFE53935)
+          val JmaBanner = Color(0xFFFFF3D1)
+
+          private val LightColors = lightColorScheme(
+              primary = JmaBlue,
+              onPrimary = Color.White,
+              background = JmaBg,
+              surface = Color.White,
+              onSurface = Color(0xFF1F242D)
+          )
+
+          @Composable
+          fun JmaPosTheme(content: @Composable () -> Unit) {
+              MaterialTheme(colorScheme = LightColors, content = content)
+          }
+          """, encoding="utf-8")
+
+          (base / "ui/ArticulosScreen.kt").write_text("""package com.jma.montezuma.ui
+
+          import androidx.compose.animation.AnimatedVisibility
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import com.jma.montezuma.model.ArticuloPos
+
+          @Composable
+          fun ArticulosScreen(
+              articulos: List<ArticuloPos>,
+              onAbrirMenu: () -> Unit,
+              onAbrirEscaner: () -> Unit,
+              onAnadirArticulo: () -> Unit,
+              onEditarArticulo: (ArticuloPos) -> Unit,
+              onVenderArticulo: (ArticuloPos) -> Unit,
+              onAbrirPersonal: () -> Unit,
+              onAbrirPremium: () -> Unit
+          ) {
+              var busqueda by remember { mutableStateOf("") }
+              var expandidas by remember { mutableStateOf(setOf<String>()) }
+              var seleccionadas by remember { mutableStateOf(setOf<Long>()) }
+
+              val filtrados = articulos.filter {
+                  busqueda.isBlank() ||
+                      it.nombre.contains(busqueda, true) ||
+                      it.categoria.contains(busqueda, true) ||
+                      it.variantes.any { v -> v.codigoBarras.contains(busqueda, true) }
+              }
+              val categorias = filtrados.groupBy { it.categoria }
+
+              Column(Modifier.fillMaxSize().background(JmaBg)) {
+                  Column(Modifier.fillMaxWidth().background(JmaBlue).statusBarsPadding().padding(12.dp)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                          IconButton(onClick = onAbrirMenu) { Icon(Icons.Default.Menu, "Menú", tint = Color.White) }
+                          Text("Artículos", color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                          IconButton(onClick = onAnadirArticulo) { Icon(Icons.Default.GridView, "Nuevo", tint = Color.White) }
+                          IconButton(onClick = onAbrirPersonal) { Icon(Icons.Default.PersonAdd, "Personal", tint = Color.White) }
+                          IconButton(onClick = onAbrirEscaner) { Icon(Icons.Default.QrCodeScanner, "Escanear", tint = Color.White) }
+                      }
+                      Spacer(Modifier.height(8.dp))
+                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          OutlinedTextField(
+                              value = busqueda,
+                              onValueChange = { busqueda = it },
+                              placeholder = { Text("Quiero vender...") },
+                              leadingIcon = { Icon(Icons.Default.Search, null) },
+                              singleLine = true,
+                              shape = RoundedCornerShape(6.dp),
+                              colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.White, unfocusedContainerColor = Color.White),
+                              modifier = Modifier.weight(1f)
+                          )
+                          Surface(onClick = onAbrirEscaner, color = Color.White, shape = RoundedCornerShape(6.dp), modifier = Modifier.size(54.dp)) {
+                              Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.CropFree, "Código", tint = JmaBlue) }
+                          }
+                          Surface(onClick = { filtrados.firstOrNull()?.let(onVenderArticulo) }, color = Color.White, shape = RoundedCornerShape(6.dp), modifier = Modifier.size(54.dp)) {
+                              Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Bolt, "Venta rápida", tint = JmaBlue) }
+                          }
+                      }
+                  }
+
+                  Surface(color = JmaBanner, modifier = Modifier.fillMaxWidth().padding(10.dp), shape = RoundedCornerShape(4.dp)) {
+                      Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Icon(Icons.Default.NotificationsActive, null, tint = Color(0xFFD98200))
+                              Text("Inicios de sesión del personal restringidos", fontWeight = FontWeight.Bold)
+                          }
+                          Text("Para permitir que el personal inicie sesión y administre su tienda de forma remota, actualice a Premium", style = MaterialTheme.typography.bodySmall)
+                          Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                              TextButton(onClick = onAbrirPremium) { Text("Ver beneficios") }
+                              Spacer(Modifier.width(8.dp))
+                              Button(onClick = onAbrirPersonal, colors = ButtonDefaults.buttonColors(containerColor = JmaBlue)) { Text("Actualizar ahora") }
+                          }
+                      }
+                  }
+
+                  LazyColumn(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                      items(categorias.entries.toList()) { (cat, itemsCat) ->
+                          val abierta = cat in expandidas
+                          Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(4.dp)) {
+                              Column {
+                                  Row(
+                                      Modifier.fillMaxWidth().clickable { expandidas = if (abierta) expandidas - cat else expandidas + cat }.padding(horizontal = 14.dp, vertical = 14.dp),
+                                      verticalAlignment = Alignment.CenterVertically
+                                  ) {
+                                      Icon(Icons.Default.Label, null, tint = Color(0xFF4A4E57), modifier = Modifier.size(18.dp))
+                                      Spacer(Modifier.width(10.dp))
+                                      Text("$cat (${itemsCat.size})", color = JmaBlue, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                      Checkbox(
+                                          checked = itemsCat.all { it.id in seleccionadas },
+                                          onCheckedChange = { checked ->
+                                              seleccionadas = if (checked) seleccionadas + itemsCat.map { it.id } else seleccionadas - itemsCat.map { it.id }.toSet()
+                                          }
+                                      )
+                                      Icon(if (abierta) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = JmaBlue)
+                                  }
+                                  AnimatedVisibility(visible = abierta) {
+                                      Column(Modifier.padding(horizontal = 12.dp, vertical = 6.
