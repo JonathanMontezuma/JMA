@@ -39,7 +39,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Preparar proyecto y logo JMA
+      - name: Preparar proyecto, logo JMA y JVM 17
         run: |
           set -e
           PROJECT_DIR=$(find extracted -maxdepth 4 -name "settings.gradle*" -printf "%h\n" | head -n 1 || true)
@@ -89,6 +89,33 @@ jobs:
               done
             done
           fi
+
+          # Alinear Java y Kotlin a JVM 17 en build.gradle.kts / build.gradle
+          while IFS= read -r g; do
+            [ -f "$g" ] || continue
+            sed -i -E \
+              -e 's/JavaVersion\.VERSION_1_8/JavaVersion.VERSION_17/g' \
+              -e 's/JavaVersion\.VERSION_11/JavaVersion.VERSION_17/g' \
+              -e 's/(jvmTarget\s*=\s*["'\''])(1\.8|11)(["'\''])/\117\3/g' \
+              -e 's/(sourceCompatibility\s*=?\s*)(JavaVersion\.VERSION_1_8|1\.8|11)/\1JavaVersion.VERSION_17/g' \
+              -e 's/(targetCompatibility\s*=?\s*)(JavaVersion\.VERSION_1_8|1\.8|11)/\1JavaVersion.VERSION_17/g' \
+              "$g" || true
+            if [[ "$g" == *"/app/build.gradle.kts" ]] && ! grep -q "jvmToolchain" "$g"; then
+              cat <<'EOF' >> "$g"
+
+kotlin {
+    jvmToolchain(17)
+}
+EOF
+            fi
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 5 \( -name "build.gradle.kts" -o -name "build.gradle" \) 2>/dev/null)
+
+          # Evitar choque de toolchain/jvmTarget si gradle.properties fuerza otro target
+          for gp in "$PROJECT_DIR/gradle.properties" "$GITHUB_WORKSPACE/gradle.properties"; do
+            if [ -f "$gp" ]; then
+              sed -i -E 's/^(org\.gradle\.java\.home=.*)/# \1/' "$gp" || true
+            fi
+          done
 
           if [ ! -f "$PROJECT_DIR/gradlew" ]; then
             gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
