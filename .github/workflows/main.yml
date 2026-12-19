@@ -13,7 +13,7 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Inspeccionar y descomprimir paquetes
+      - name: Descomprimir paquetes ZIP
         run: |
           set -e
           mkdir -p extracted
@@ -39,7 +39,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Preparar proyecto, ícono JMA y POS
+      - name: Preparar proyecto y logo JMA
         run: |
           set -e
           PROJECT_DIR=$(find extracted -maxdepth 4 -name "settings.gradle*" -printf "%h\n" | head -n 1 || true)
@@ -58,54 +58,54 @@ jobs:
             "$GITHUB_WORKSPACE/assets/jma_icon.jpg" \
             "$GITHUB_WORKSPACE/assets/jma_icon.jpeg" \
             "$GITHUB_WORKSPACE/assets/jma_icon.webp" \
-            $(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f \( -iname "*jma*.png" -o -iname "*jma*.jpg" -o -iname "*jma*.jpeg" -o -iname "*jma*.webp" -o -iname "*logo*.png" -o -iname "*logo*.jpg" -o -iname "*logo*.jpeg" -o -iname "*logo*.webp" -o -iname "*icon*.png" \) 2>/dev/null | head -n 1)
+            $(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f \( -iname "*jma*.png" -o -iname "*jma*.jpg" -o -iname "*jma*.jpeg" -o -iname "*jma*.webp" -o -iname "*logo*.png" -o -iname "*icon*.png" \) 2>/dev/null | head -n 1)
           do
             if [ -n "$candidate" ] && [ -f "$candidate" ]; then
               ICON_SRC="$candidate"
               break
             fi
           done
-          echo "ICON_SRC=${ICON_SRC:-FALLBACK_TMP}"
 
-          export PROJECT_DIR ICON_SRC
-          python3 - <<'PYEOF'
-          import os, base64
-          from pathlib import Path
+          mkdir -p "$PROJECT_DIR/app/src/main/res/drawable" "$PROJECT_DIR/gradle/wrapper"
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p "$PROJECT_DIR/app/src/main/res/mipmap-$d"
+          done
 
-          root = Path(os.environ["PROJECT_DIR"])
-          (root / "app/src/main/java/com/jma/montezuma/model").mkdir(parents=True, exist_ok=True)
-          (root / "app/src/main/java/com/jma/montezuma/ui").mkdir(parents=True, exist_ok=True)
-          (root / "gradle/wrapper").mkdir(parents=True, exist_ok=True)
+          if [ -n "$ICON_SRC" ]; then
+            echo "ICON_SRC=$ICON_SRC"
+            cp "$ICON_SRC" "$PROJECT_DIR/app/src/main/res/drawable/jma_logo.png"
+            for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+              for n in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
+                cp "$ICON_SRC" "$PROJECT_DIR/app/src/main/res/mipmap-$d/$n"
+              done
+            done
+          else
+            echo "ICON_SRC=FALLBACK_TMP"
+            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > /tmp/jma_fallback.png
+            cp /tmp/jma_fallback.png "$PROJECT_DIR/app/src/main/res/drawable/jma_logo.png"
+            for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+              for n in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
+                cp /tmp/jma_fallback.png "$PROJECT_DIR/app/src/main/res/mipmap-$d/$n"
+              done
+            done
+          fi
 
-          settings = root / "settings.gradle.kts"
-          if not settings.exists():
-              settings.write_text("""pluginManagement {
-                  repositories { google(); mavenCentral(); gradlePluginPortal() }
-              }
-              dependencyResolutionManagement {
-                  repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                  repositories { google(); mavenCentral() }
-              }
-              rootProject.name = "JMA"
-              include(":app")
-              """, encoding="utf-8")
+          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x "$PROJECT_DIR/gradlew"
+          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" assembleDebug --stacktrace
 
-          root_gradle = root / "build.gradle.kts"
-          if not root_gradle.exists():
-              root_gradle.write_text("""plugins {
-                  id("com.android.application") version "8.5.2" apply false
-                  id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-              }
-              """, encoding="utf-8")
+      - name: Empaquetar APK
+        run: |
+          set -e
+          APK_PATH=$(find "$GITHUB_WORKSPACE" -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
+          test -n "$APK_PATH"
+          mkdir -p artifacts
+          cp "$APK_PATH" "artifacts/JMA-Montezuma-v0.7.1-debug.apk"
 
-          app_gradle = root / "app/build.gradle.kts"
-          if not app_gradle.exists():
-              app_gradle.write_text("""plugins {
-                  id("com.android.application")
-                  id("org.jetbrains.kotlin.android")
-              }
-              android {
-                  namespace = "com.jma.montezuma"
-                  compileSdk = 35
-                  defaultConfig {
-                      applicationId = "com.jma.montezuma
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JMA-Montezuma-v0.7.1-debug
+          path: artifacts/JMA-Montezuma-v0.7.1-debug.apk
