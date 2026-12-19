@@ -90,22 +90,30 @@ jobs:
             done
           fi
 
-          for g in $(find "$GITHUB_WORKSPACE" -maxdepth 5 \( -name "build.gradle.kts" -o -name "build.gradle" \) 2>/dev/null); do
-            [ -f "$g" ] || continue
-            sed -i 's/JavaVersion\.VERSION_1_8/JavaVersion.VERSION_17/g; s/JavaVersion\.VERSION_11/JavaVersion.VERSION_17/g; s/1\.8/17/g' "$g" || true
-          done
-
           for gp in "$PROJECT_DIR/gradle.properties" "$GITHUB_WORKSPACE/gradle.properties"; do
             if [ -f "$gp" ]; then
               sed -i 's/^org\.gradle\.java\.home=/# org.gradle.java.home=/g' "$gp" || true
             fi
           done
 
+          cat <<'EOF' > /tmp/jvm17.init.gradle
+          import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+          gradle.beforeProject { project ->
+            project.tasks.withType(JavaCompile).configureEach {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            project.tasks.withType(KotlinCompile).configureEach {
+              kotlinOptions.jvmTarget = "17"
+            }
+          }
+          EOF
+
           if [ ! -f "$PROJECT_DIR/gradlew" ]; then
             gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
           fi
           chmod +x "$PROJECT_DIR/gradlew"
-          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" assembleDebug --stacktrace
+          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" --init-script /tmp/jvm17.init.gradle assembleDebug --stacktrace
 
       - name: Empaquetar APK
         run: |
