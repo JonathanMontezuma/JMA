@@ -1587,21 +1587,24 @@ class MainActivity : Activity() {
                 val camId = if (useFront) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
                 val c = android.hardware.Camera.open(camId)
                 c.setDisplayOrientation(90)
-                c.parameters = c.parameters.apply {
-                    flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
-                    val focusModes = supportedFocusModes
-                    when {
-                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true ->
-                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
-                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true ->
-                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true ->
-                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
-                    }
-                    previewSizes.minByOrNull { kotlin.math.abs(it.width * it.height - 640 * 480) }?.let {
-                        setPreviewSize(it.width, it.height)
-                    }
+                val params = c.parameters
+                params.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
+                val focusModes = params.supportedFocusModes
+                when {
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
                 }
+                val bestSize = params.supportedPreviewSizes?.minByOrNull { sz ->
+                    kotlin.math.abs(sz.width * sz.height - 640 * 480)
+                }
+                if (bestSize != null) {
+                    params.setPreviewSize(bestSize.width, bestSize.height)
+                }
+                c.parameters = params
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallback { data, cam ->
                     if (isDecoding) return@setPreviewCallback
