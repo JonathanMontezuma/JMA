@@ -129,6 +129,37 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         })
     }
 
+    fun updateUserCredentials(id: Long, newUsername: String, newPin: String) {
+        val cleanUser = newUsername.trim()
+        val cleanPin = newPin.trim()
+        require(cleanUser.matches(Regex("\\d{4}"))) { "El usuario debe tener 4 dígitos" }
+        require(cleanPin.matches(Regex("\\d{4}"))) { "La contraseña debe tener 4 dígitos" }
+
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            val oldUser = d.rawQuery("SELECT username FROM users WHERE id=?", arrayOf(id.toString())).use {
+                if (it.moveToFirst()) it.getString(0) else null
+            } ?: throw IllegalArgumentException("Usuario no encontrado")
+
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            d.update("users", ContentValues().apply {
+                put("username", cleanUser)
+                put("salt", salt.joinToString("") { b -> "%02x".format(b) })
+                put("password", hash(cleanPin, salt))
+            }, "id=?", arrayOf(id.toString()))
+
+            if (oldUser != cleanUser) {
+                val oldName = setting("seller_name_$oldUser", "")
+                if (oldName.isNotBlank()) {
+                    setSetting("seller_name_$cleanUser", oldName)
+                    d.delete("settings", "k=?", arrayOf("seller_name_$oldUser"))
+                }
+            }
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+    }
+
     fun sellers(): List<Array<String>> = readableDatabase.rawQuery(
         "SELECT id,username,role,active FROM users WHERE role='SELLER' ORDER BY id DESC", null
     ).use { c -> buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1), c.getString(2), c.getInt(3).toString())) } }
@@ -448,6 +479,11 @@ class MainActivity : Activity() {
     }
 
     private fun receiptBitmap(): Bitmap? {
+        val localPath = db.setting("receipt_logo_path", "")
+        if (localPath.isNotBlank()) {
+            val f = File(localPath)
+            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.let { return it }
+        }
         val rawUri = db.setting("receipt_logo_uri", "")
         if (rawUri.isNotBlank()) {
             try { contentResolver.openInputStream(Uri.parse(rawUri))?.use { return BitmapFactory.decodeStream(it) } } catch (_: Exception) { }
@@ -700,9 +736,7 @@ class MainActivity : Activity() {
             }
         })
 
-        if (cart.isEmpty()) {
-            right.addView(TextView(this).apply { text = "Caja vacía"; setTextColor(muted); setPadding(0, dp(10f), 0, dp(10f)) })
-        }
+        if (cart.isEmpty()) right.addView(TextView(this).apply { text = "Caja vacía"; setTextColor(muted); setPadding(0, dp(10f), 0, dp(10f)) })
 
         cart.forEachIndexed { idx, line ->
             val itemRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
@@ -761,7 +795,7 @@ class MainActivity : Activity() {
                 if (m == "EFECTIVO" && rec < tot) { msg("Monto insuficiente"); return@setOnClickListener }
                 try {
                     val r = db.saveSale(sellerDisplay(), selectedCedula, selectedCustomer?.get(0), selectedCustomer?.get(1), cart.toList(), m, rec, (rec - tot).coerceAtLeast(0.0))
-                    cart.clear(); showReceiptDialog(r); renderApp()
+                    cart.clear(); renderApp(); showReceiptDialog(r)
                 } catch (e: Exception) { msg(e.message ?: "Error al cobrar") }
             }
         })
@@ -924,7 +958,7 @@ class MainActivity : Activity() {
             background = roundBg(Color.WHITE, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) }
         }
-        val bName = cfgField("Nombre comercial", "business_name", "SUPER JMA")
+        val bName = cfgField("Nombre comercial", "business_name", "JMA Montezuma")
         val bAddr = cfgField("Dirección", "business_address")
         val bPhone = cfgField("Teléfono", "business_phone")
         val bMail = cfgField("Correo", "business_email")
@@ -948,16 +982,41 @@ class MainActivity : Activity() {
 
         val recCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         recCard.addView(TextView(this).apply { text = "Configuración de recibo"; textSize = 20f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
-        val rAux = cfgField("Texto auxiliar / identificación", "receipt_aux_text", "DGI Comprobante auxiliar, factura de operación interna.")
+        val rAux = cfgField("Texto auxiliar / identificación", "receipt_aux_text", "Comprobante interno")
         val rWeb = cfgField("Sitio web", "business_website", "")
         val rTitle2 = cfgField("Título del recibo", "receipt_title", "FACTURA")
-        val rNote = cfgField("Nota de agradecimiento", "receipt_footer", "¡Estimado clientes agradecemos sus visitas!")
+        val rNote = cfgField("Nota de agradecimiento", "receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!")
         listOf(rAux, rWeb, rTitle2, rNote).forEach { recCard.addView(it) }
 
-        recCard.addView(Button(this).apply {
-            text = "Seleccionar logotipo"; isAllCaps = false
+        val logoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
+        logoRow.addView(Button(this).apply {
+            text = "Seleccionar logotipo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
             setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }, reqReceiptLogoCode) }
         })
+        logoRow.addView(Button(this).apply {
+            text = "Quitar logo"; isAllCaps = false; setTextColor(redPure)
+            setOnClickListener {
+                adminGate {
+                    val p = db.setting("receipt_logo_path", "")
+                    if (p.isNotBlank()) File(p).delete()
+                    db.setSetting("receipt_logo_path", ""); db.setSetting("receipt_logo_uri", "")
+                    msg("Logo personalizado eliminado"); renderApp()
+                }
+            }
+        })
+        recCard.addView(logoRow)
+
+        fun rCheck(label: String, key: String, defOn: Boolean = true) = CheckBox(this).apply {
+            text = label; isChecked = db.setting(key, if (defOn) "1" else "0") == "1"; setTextColor(ink)
+        }
+        val chkPhone = rCheck("Mostrar teléfono del negocio", "receipt_show_phone", true)
+        val chkAddr = rCheck("Mostrar dirección del negocio", "receipt_show_address", true)
+        val chkCashier = rCheck("Mostrar nombre del cajero", "receipt_show_cashier", true)
+        val chkUnit = rCheck("Mostrar precio unitario", "receipt_show_unit_price", true)
+        val chkCount = rCheck("Mostrar recuento total de artículos", "receipt_show_item_count", true)
+        val chkSavings = rCheck("Mostrar ahorro del cliente", "receipt_show_savings", true)
+        listOf(chkPhone, chkAddr, chkCashier, chkUnit, chkCount, chkSavings).forEach { recCard.addView(it) }
+
         recCard.addView(Button(this).apply {
             text = "Guardar configuración de recibo"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f)
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
@@ -965,30 +1024,119 @@ class MainActivity : Activity() {
                 adminGate {
                     db.setSetting("receipt_aux_text", rAux.text.toString()); db.setSetting("business_website", rWeb.text.toString())
                     db.setSetting("receipt_title", rTitle2.text.toString()); db.setSetting("receipt_footer", rNote.text.toString())
+                    fun f(cb: CheckBox) = if (cb.isChecked) "1" else "0"
+                    db.setSetting("receipt_show_phone", f(chkPhone)); db.setSetting("receipt_show_address", f(chkAddr))
+                    db.setSetting("receipt_show_cashier", f(chkCashier)); db.setSetting("receipt_show_unit_price", f(chkUnit))
+                    db.setSetting("receipt_show_item_count", f(chkCount)); db.setSetting("receipt_show_savings", f(chkSavings))
                     msg("Configuración de recibo guardada"); renderApp()
                 }
             }
         })
         body.addView(recCard)
 
-        val bkCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
-        bkCard.addView(TextView(this).apply { text = "Respaldo"; textSize = 20f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
-        bkCard.addView(Button(this).apply {
-            text = "Exportar datos"; isAllCaps = false
+        val sellersCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
+        sellersCard.addView(TextView(this).apply { text = "Personal y vendedores (Solo administrador)"; textSize = 19f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
+        if (role != "ADMIN") {
+            sellersCard.addView(TextView(this).apply { text = "Inicie sesión como administrador para administrar vendedores."; textSize = 13f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(4f)) })
+        } else {
+            val sellerName = EditText(this).apply { hint = "Nombre del vendedor (opcional)"; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
+            val sellerUser = EditText(this).apply { hint = "Usuario (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
+            val sellerPin = EditText(this).apply { hint = "Contraseña / PIN (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
+            sellersCard.addView(sellerName); sellersCard.addView(sellerUser); sellersCard.addView(sellerPin)
+
+            sellersCard.addView(Button(this).apply {
+                text = "Agregar vendedor"; isAllCaps = false; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); background = roundBg(redBright, 10f)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
+                setOnClickListener {
+                    adminGate {
+                        try {
+                            val u = sellerUser.text.toString().trim(); val p = sellerPin.text.toString().trim(); val n = sellerName.text.toString().trim()
+                            db.createUser(u, p, "SELLER")
+                            if (n.isNotBlank()) db.setSetting("seller_name_$u", n)
+                            msg("Vendedor agregado"); renderApp()
+                        } catch (_: Exception) { msg("Revise usuario y PIN de 4 dígitos (o duplicado)") }
+                    }
+                }
+            })
+
+            db.sellers().forEach { s ->
+                val id = s[0].toLong(); val u = s[1]; val active = s[3] == "1"
+                val customName = db.setting("seller_name_$u", "")
+                val display = if (customName.isNotBlank()) "$customName ($u)" else "Usuario: $u"
+                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
+                row.addView(TextView(this).apply { text = "$display · Estado: ${if (active) "Activo" else "Inactivo"}"; setTextColor(if (active) ink else muted); setTypeface(null, Typeface.BOLD) })
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
+                actions.addView(Button(this).apply {
+                    text = "Usuario/PIN"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, dp(38f), 1f).apply { rightMargin = dp(4f) }
+                    setOnClickListener {
+                        adminGate {
+                            val box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(8f), dp(16f), dp(8f)) }
+                            val uInp = EditText(this@MainActivity).apply { hint = "Nuevo usuario (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER; setText(u) }
+                            val pInp = EditText(this@MainActivity).apply { hint = "Nueva contraseña (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD }
+                            box.addView(uInp); box.addView(pInp)
+                            AlertDialog.Builder(this@MainActivity).setTitle("Cambiar usuario y contraseña").setView(box).setNegativeButton("Cancelar", null)
+                                .setPositiveButton("Guardar") { _, _ ->
+                                    try { db.updateUserCredentials(id, uInp.text.toString(), pInp.text.toString()); msg("Credenciales actualizadas"); renderApp() }
+                                    catch (e: Exception) { msg(e.message ?: "No se pudo actualizar") }
+                                }.show()
+                        }
+                    }
+                })
+                actions.addView(Button(this).apply {
+                    text = if (active) "Desactivar" else "Activar"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, dp(38f), 1f).apply { rightMargin = dp(4f) }
+                    setOnClickListener { adminGate { db.setUserActive(id, !active); msg(if (!active) "Vendedor activado" else "Vendedor desactivado"); renderApp() } }
+                })
+                actions.addView(Button(this).apply {
+                    text = "Eliminar"; isAllCaps = false; setTextColor(redPure); layoutParams = LinearLayout.LayoutParams(0, dp(38f), 1f)
+                    setOnClickListener {
+                        adminGate {
+                            AlertDialog.Builder(this@MainActivity).setTitle("Eliminar vendedor").setMessage("¿Eliminar a $display?").setNegativeButton("Cancelar", null)
+                                .setPositiveButton("Eliminar") { _, _ -> db.deleteUser(id); msg("Vendedor eliminado"); renderApp() }.show()
+                        }
+                    }
+                })
+                row.addView(actions); sellersCard.addView(row)
+            }
+        }
+        body.addView(sellersCard)
+
+        val invCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
+        invCard.addView(TextView(this).apply { text = "Caja e impresora"; textSize = 19f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
+        invCard.addView(Button(this).apply {
+            text = "Cierre y arqueo de caja"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8f) }
+            setOnClickListener {
+                val c = EditText(this@MainActivity).apply { hint = "Efectivo contado"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }
+                AlertDialog.Builder(this@MainActivity).setTitle("Esperado: ${money(db.cashExpected())}").setView(c)
+                    .setPositiveButton("Guardar") { _, _ -> msg(db.saveCashClosing(sellerDisplay(), c.text.toString().toDoubleOrNull() ?: 0.0, "")) }.show()
+            }
+        })
+        invCard.addView(Button(this).apply {
+            text = "Impresora Bluetooth 58 mm"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6f) }
+            setOnClickListener {
+                val ad = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+                val list = try { ad?.bondedDevices?.map { "${it.name ?: "BT"} (${it.address})" }?.toTypedArray() ?: emptyArray() } catch (_: SecurityException) { emptyArray() }
+                AlertDialog.Builder(this@MainActivity).setTitle("Impresoras").setItems(list) { _, i ->
+                    val addr = list[i].substringAfter("(").substringBefore(")")
+                    db.setSetting("bt_printer_address", addr); msg("Guardada: $addr")
+                }.setNegativeButton("Cerrar", null).show()
+            }
+        })
+        invCard.addView(Button(this).apply {
+            text = "Exportar datos"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6f) }
             setOnClickListener {
                 val dir = File(filesDir, "backups").apply { mkdirs() }
                 val f = File(dir, "montezuma_backup_${System.currentTimeMillis()}.json")
-                val biz = db.setting("business_name", "SUPER JMA").replace("\"", "\\\"")
+                val biz = db.setting("business_name", "JMA Montezuma").replace("\"", "\\\"")
                 f.writeText("{\"business\":\"$biz\",\"products\":${db.products().size},\"customers\":${db.customers().size}}")
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.provider", f)
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Exportar respaldo JSON"))
             }
         })
-        bkCard.addView(Button(this).apply {
-            text = "Restaurar respaldo JSON"; isAllCaps = false
+        invCard.addView(Button(this).apply {
+            text = "Restaurar respaldo JSON"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6f) }
             setOnClickListener { adminGate { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }, reqRestoreJsonCode) } }
         })
-        body.addView(bkCard)
+        body.addView(invCard)
     }
 
     private fun addToCart(id: Long) {
@@ -1000,10 +1148,115 @@ class MainActivity : Activity() {
 
     private fun showReceiptDialog(r: Receipt) {
         val file = makePdf(r)
-        val txt = "${r.number} · ${r.method}\nVendedor: ${r.seller}\nCliente: ${r.customer}\nTotal: ${fmtInvoiceMoney(r.total)}\nSaldo: ${fmtInvoiceMoney(r.pendingBalance)}"
-        AlertDialog.Builder(this).setTitle("Comprobante").setMessage(txt)
-            .setPositiveButton("Enviar / Compartir PDF") { _, _ -> sharePdf(file, r.email, r) }
-            .setNegativeButton("Cerrar", null).show()
+        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 22f)
+            setPadding(dp(20f), dp(18f), dp(20f), dp(22f))
+            layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(16f); rightMargin = dp(16f) }
+        }
+        val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, -2); isVerticalScrollBarEnabled = false }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(col); card.addView(scroll)
+
+        val topBar = FrameLayout(this)
+        topBar.addView(Button(this).apply {
+            text = "×"; textSize = 18f; setTextColor(ink); background = roundBg(bgGray, 10f)
+            setPadding(0, 0, 0, 0); minimumWidth = 0; minWidth = 0
+            layoutParams = FrameLayout.LayoutParams(dp(40f), dp(40f), Gravity.END)
+            setOnClickListener { dialog.dismiss() }
+        })
+        col.addView(topBar)
+
+        (receiptBitmap() ?: logoBitmap())?.let { bmp ->
+            col.addView(ImageView(this).apply {
+                setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(140f), dp(72f)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(4f); bottomMargin = dp(10f) }
+            })
+        }
+
+        val bizName = db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }
+        val bizAddr = db.setting("business_address", "")
+        val bizPhone = db.setting("business_phone", "")
+        val auxText = db.setting("receipt_aux_text", "Comprobante interno")
+        val docTitle = db.setting("receipt_title", "FACTURA").ifBlank { "FACTURA" }.uppercase(Locale.getDefault())
+
+        fun centerText(txt: String, size: Float, color: Int, bold: Boolean = false, bot: Float = 2f) {
+            if (txt.isBlank()) return
+            col.addView(TextView(this).apply {
+                text = txt; textSize = size; gravity = Gravity.CENTER; setTextColor(color)
+                if (bold) setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(bot))
+            })
+        }
+
+        centerText(bizName, 24f, ink, bold = true, bot = 6f)
+        if (db.setting("receipt_show_address", "1") == "1") centerText(bizAddr, 14f, ink)
+        if (db.setting("receipt_show_phone", "1") == "1" && bizPhone.isNotBlank()) centerText(bizPhone, 14f, ink)
+        centerText(auxText, 14f, ink, bot = 12f)
+        centerText(docTitle, 18f, ink, bold = true, bot = 10f)
+
+        col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(1f)).apply { bottomMargin = dp(12f) }; setBackgroundColor(Color.rgb(215, 219, 224)) })
+
+        val infoLines = buildList {
+            if (db.setting("receipt_show_cashier", "1") == "1") add("Vendedor: ${r.seller}")
+            add("Cliente: ${r.customer}")
+        }.joinToString("\n")
+        col.addView(TextView(this).apply { text = infoLines; textSize = 15f; setTextColor(ink); setPadding(0, 0, 0, dp(10f)) })
+
+        val tblHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.rgb(246, 247, 249)); setPadding(dp(6f), dp(8f), dp(6f), dp(8f)) }
+        fun cell(txt: String, weight: Float, align: Int, bold: Boolean = false) = TextView(this).apply {
+            text = txt; textSize = 13f; gravity = align; setTextColor(ink); if (bold) setTypeface(null, Typeface.BOLD); layoutParams = LinearLayout.LayoutParams(0, -2, weight)
+        }
+        tblHeader.addView(cell("Cant.", 0.17f, Gravity.START, true))
+        tblHeader.addView(cell("Producto", 0.35f, Gravity.START, true))
+        tblHeader.addView(cell("Precio unit.", 0.25f, Gravity.END, true))
+        tblHeader.addView(cell("Total", 0.23f, Gravity.END, true))
+        col.addView(tblHeader)
+
+        var totalQty = 0.0; var subtotalSum = 0.0; var taxSum = 0.0
+        r.lines.forEach { line ->
+            totalQty += line.qty; subtotalSum += line.subtotal; taxSum += line.taxAmount
+            val qtyStr = if (line.qty % 1.0 == 0.0) line.qty.toInt().toString() else String.format(Locale.US, "%.2f", line.qty)
+            val unitVal = if (r.isAffiliate) line.price * (1.0 - line.discount / 100.0) else line.price
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(6f), dp(8f), dp(6f), dp(8f)) }
+            row.addView(cell(qtyStr, 0.17f, Gravity.START))
+            row.addView(cell(line.name, 0.35f, Gravity.START))
+            row.addView(cell(if (db.setting("receipt_show_unit_price", "1") == "1") money(unitVal) else "-", 0.25f, Gravity.END))
+            row.addView(cell(money(line.total), 0.23f, Gravity.END))
+            col.addView(row)
+            col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(1f)); setBackgroundColor(Color.rgb(235, 238, 242)) })
+        }
+
+        if (db.setting("receipt_show_item_count", "1") == "1") {
+            val qtyTotalStr = if (totalQty % 1.0 == 0.0) totalQty.toInt().toString() else String.format(Locale.US, "%.2f", totalQty)
+            col.addView(TextView(this).apply { text = "Total de artículos: $qtyTotalStr"; textSize = 15f; setTextColor(ink); setPadding(0, dp(12f), 0, dp(10f)) })
+        }
+
+        val totalsText = buildList {
+            add("Subtotal: ${money(subtotalSum)}")
+            add("ITBMS: ${money(taxSum)}")
+            if (r.isAffiliate && db.setting("receipt_show_savings", "1") == "1" && r.savings > 0.0) add("Ahorro: ${money(r.savings)}")
+        }.joinToString("\n")
+        col.addView(TextView(this).apply { text = totalsText; textSize = 15f; setTextColor(ink) })
+        col.addView(TextView(this).apply { text = "Total: ${money(r.total)}"; textSize = 16f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(2f), 0, dp(12f)) })
+
+        val methodLabel = r.method.lowercase(Locale.getDefault()).replaceFirstChar { it.uppercase() }
+        val payText = buildList {
+            add("Método: $methodLabel")
+            if (r.method.contains("EFECTIVO")) { add("Recibido: ${money(r.received)}"); add("Cambio: ${money(r.change)}") }
+            if (r.pendingBalance > 0.0) add("Saldo pendiente: ${fmtInvoiceMoney(r.pendingBalance)}")
+        }.joinToString("\n")
+        col.addView(TextView(this).apply { text = payText; textSize = 15f; setTextColor(ink); setPadding(0, 0, 0, dp(14f)) })
+
+        centerText(db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), 14f, ink, bot = 16f)
+
+        col.addView(Button(this).apply {
+            text = "Imprimir / Guardar PDF"; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); background = roundBg(redPure, 12f)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(48f)); setPadding(dp(20f), 0, dp(20f), 0)
+            setOnClickListener { sharePdf(file, r.email, r) }
+        })
+
+        root.addView(card); dialog.setContentView(root); dialog.show()
     }
 
     private fun makePdf(r: Receipt): File {
@@ -1044,7 +1297,7 @@ class MainActivity : Activity() {
         val docTitle = db.setting("receipt_title", "FACTURA").ifBlank { "FACTURA" }.uppercase(Locale.getDefault())
         canvas.drawText(docTitle, centerX, y, titlePaint); y += 26f
         canvas.drawText("Factura # ${r.number} · Fecha: ${r.date}", centerX, y, subCenter); y += 20f
-        canvas.drawText(db.setting("business_name", "SUPER JMA").ifBlank { "SUPER JMA" }, centerX, y, brandPaint); y += 22f
+        canvas.drawText(db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }, centerX, y, brandPaint); y += 22f
 
         val meta = listOf(db.setting("business_address", ""), db.setting("business_phone", "").let { if (it.isNotBlank()) "Tel: $it" else "" }, db.setting("business_email", "")).filter { it.isNotBlank() }.joinToString(" · ")
         if (meta.isNotBlank()) wrapLines(meta, contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 18f }
@@ -1080,12 +1333,12 @@ class MainActivity : Activity() {
 
         y += 12f
         canvas.drawText("Total general", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.total), colRightX, y, boldRight); y += 26f
-        if (r.method == "EFECTIVO") {
+        if (r.method.contains("EFECTIVO")) {
             canvas.drawText("Efectivo recibido", centerX - 20f, y, regRight); canvas.drawText(fmtInvoiceMoney(r.received), colRightX, y, regRight); y += 22f
             canvas.drawText("Monto del cambio", centerX - 20f, y, regRight); canvas.drawText(fmtInvoiceMoney(r.change), colRightX, y, regRight); y += 24f
         }
         if (r.pendingBalance > 0.0) { canvas.drawText("Saldo pendiente", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.pendingBalance), colRightX, y, boldRight); y += 24f }
-        wrapLines(db.setting("receipt_footer", "¡Estimado clientes agradecemos sus visitas!"), contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 20f }
+        wrapLines(db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 20f }
 
         pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
     }
@@ -1226,7 +1479,14 @@ class MainActivity : Activity() {
         if (requestCode == reqReceiptLogoCode && resultCode == RESULT_OK && data?.data != null) {
             val uri = data.data!!
             try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-            db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo de recibo guardado"); renderApp(); return
+            try {
+                val localLogo = File(filesDir, "receipt_logo.png")
+                contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(localLogo).use { output -> input.copyTo(output) } }
+                db.setSetting("receipt_logo_path", localLogo.absolutePath)
+                db.setSetting("receipt_logo_uri", uri.toString())
+                msg("Logotipo de recibo guardado")
+            } catch (_: Exception) { msg("No se pudo copiar el logotipo") }
+            renderApp(); return
         }
         if (requestCode == reqRestoreJsonCode && resultCode == RESULT_OK && data?.data != null) {
             val uri = data.data!!
