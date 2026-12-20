@@ -136,18 +136,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         writableDatabase.delete("users", "id=? AND role='SELLER'", arrayOf(id.toString()))
     }
 
-    fun updateSellerCredentials(id: Long, newUsername: String, newPin: String) {
-        val cleanUser = newUsername.trim()
-        val cleanPin = newPin.trim()
-        require(cleanUser.matches(Regex("\\d{4}")) && cleanPin.matches(Regex("\\d{4}")))
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        writableDatabase.update("users", ContentValues().apply {
-            put("username", cleanUser)
-            put("salt", salt.joinToString("") { "%02x".format(it) })
-            put("password", hash(cleanPin, salt))
-        }, "id=? AND role='SELLER'", arrayOf(id.toString()))
-    }
-
     private fun fromHex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private fun legacyHash(p: String) = java.security.MessageDigest.getInstance("SHA-256").digest(p.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -341,7 +329,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
                     d.execSQL("UPDATE products SET stock=stock+? WHERE id=?", arrayOf(item.third, item.first))
                     d.insert("stock_movements", null, ContentValues().apply {
                         put("product_id", item.first); put("product_name", item.second); put("delta", item.third)
-                        put("reason", "$action:$reason"); put("actor", actor); put("date", date)
+                        put("reason", "$action: $reason"); put("actor", actor); put("date", date)
                     })
                 }
             }
@@ -358,8 +346,8 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         require(from.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && to.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && from <= to)
         val start = "$from 00:00:00"; val end = "$to 23:59:59"; val d = readableDatabase
         val totals = d.rawQuery("SELECT COUNT(*),COALESCE(SUM(total),0) FROM sales WHERE status='OK' AND date BETWEEN ? AND ?", arrayOf(start, end)).use { it.moveToFirst(); Pair(it.getInt(0), it.getDouble(1)) }
-        val methods = d.rawQuery("SELECT method,COUNT(*),COALESCE(SUM(total),0) FROM sales WHERE status='OK' AND date BETWEEN ? AND ? GROUP BY method ORDER BY method", arrayOf(start, end)).use { c -> buildList { while (c.moveToNext()) add("${c.getString(0)}: ${c.getInt(1)} ·${money(c.getDouble(2))}") } }
-        return "PERÍODO: $from al $to\nVentas:${totals.first} · Total: ${money(totals.second)}\n${methods.joinToString("\n").ifBlank { "Sin ventas" }}"
+        val methods = d.rawQuery("SELECT method,COUNT(*),COALESCE(SUM(total),0) FROM sales WHERE status='OK' AND date BETWEEN ? AND ? GROUP BY method ORDER BY method", arrayOf(start, end)).use { c -> buildList { while (c.moveToNext()) add("${c.getString(0)}: ${c.getInt(1)} · ${money(c.getDouble(2))}") } }
+        return "PERÍODO: $from al $to\nVentas: ${totals.first} · Total: ${money(totals.second)}\n${methods.joinToString("\n").ifBlank { "Sin ventas" }}"
     }
 
     fun cashExpected(): Double {
@@ -402,6 +390,9 @@ class MainActivity : Activity() {
         db = PosDb(this)
         if (db.countUsers() == 0) firstAdmin() else login()
     }
+
+    private fun firstAdmin() = authShell("Configurar administrador", true)
+    private fun login() = authShell("Iniciar sesión", false)
 
     private fun roundBg(color: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(color)
@@ -596,4 +587,59 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) }
             setOnClickListener {
                 if (userPin.length != 4 || passPin.length != 4) {
-                    msg("Ingrese
+                    msg("Ingrese 4 dígitos en usuario y 4 dígitos en contraseña")
+                    return@setOnClickListener
+                }
+                try {
+                    if (isFirst) {
+                        db.createUser(userPin, passPin, "ADMIN")
+                        msg("Administrador creado")
+                        login()
+                    } else {
+                        val r = db.role(userPin, passPin)
+                        if (r == null) {
+                            msg("Credenciales incorrectas")
+                        } else {
+                            username = userPin
+                            role = r
+                            activeTab = "Inicio"
+                            renderApp()
+                        }
+                    }
+                } catch (_: Exception) {
+                    msg("Revise usuario y contraseña de 4 dígitos")
+                }
+            }
+        })
+        col.addView(card)
+    }
+
+    private fun sellerDisplay(): String {
+        val custom = db.setting("seller_name_$username", "")
+        return if (custom.isNotBlank()) "$custom ($username)" else username
+    }
+
+    private fun renderApp() {
+        val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bgGray); layoutParams = ViewGroup.LayoutParams(-1, -1) }
+
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(red); setPadding(dp(14f), dp(14f), dp(14f), dp(12f)); gravity = Gravity.CENTER_VERTICAL }
+        val leftHdr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) } }
+        val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val bmp = logoBitmap()
+        if (bmp != null) {
+            titleRow.addView(ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(8f) } })
+        }
+        titleRow.addView(TextView(this).apply { text = "JMA MONTEZUMA"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        leftHdr.addView(titleRow)
+        leftHdr.addView(TextView(this).apply { text = db.setting("business_name", "JMA Montezuma"); textSize = 12f; setTextColor(Color.rgb(255, 225, 229)); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        header.addView(leftHdr)
+
+        val rightHdr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        rightHdr.addView(TextView(this).apply { text = "${sellerDisplay()} · $role"; textSize = 11f; setTextColor(Color.WHITE); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        rightHdr.addView(Button(this).apply {
+            text = "Cerrar sesión"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE)
+            background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 190, 200))
+            layoutParams = LinearLayout.LayoutParams(-2, dp(34f)).apply { topMargin = dp(4f) }
+            setOnClickListener { cart.clear(); selectedCustomer = null; selectedCedula = null; login() }
+        })
+        header.add
