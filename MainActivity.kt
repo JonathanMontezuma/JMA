@@ -1554,9 +1554,22 @@ class MainActivity : Activity() {
         val previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(138, 138, 138)); layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(14f) } }
         val surfaceView = SurfaceView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
         previewFrame.addView(surfaceView)
-        val guide = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(116f), Gravity.CENTER).apply { leftMargin = dp(10f); rightMargin = dp(10f) }; background = roundBg(Color.TRANSPARENT, 0f, Color.WHITE) }
-        guide.addView(View(this).apply { setBackgroundColor(redBright); layoutParams = LinearLayout.LayoutParams(-1, dp(3f), Gravity.TOP) })
-        guide.addView(View(this).apply { setBackgroundColor(redBright); layoutParams = LinearLayout.LayoutParams(-1, dp(3f), Gravity.BOTTOM) })
+
+        val guide = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(-1, dp(116), Gravity.CENTER).apply {
+                leftMargin = dp(10)
+                rightMargin = dp(10)
+            }
+            background = roundBg(Color.TRANSPARENT, 0f, Color.WHITE)
+        }
+        guide.addView(View(this).apply {
+            setBackgroundColor(redBright)
+            layoutParams = FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP)
+        })
+        guide.addView(View(this).apply {
+            setBackgroundColor(redBright)
+            layoutParams = FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM)
+        })
         previewFrame.addView(guide); darkBox.addView(previewFrame)
 
         darkBox.addView(TextView(this).apply {
