@@ -89,8 +89,8 @@ jobs:
           app_gradle = Path("app/build.gradle.kts")
           if not app_gradle.exists():
               app_gradle.write_text("""plugins {
-              id("com.android.application") version "8.5.2"
-              id("org.jetbrains.kotlin.android") version "1.9.24"
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
           }
           android {
               namespace = "com.jma.montezuma.pos"
