@@ -12,44 +12,24 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
       - name: Configurar Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Preparar carpeta web (www) y localizar icono
+      - name: Localizar icono JMA Montezuma
         run: |
-          mkdir -p www/assets
-          cp index.html app.js styles.css manifest.webmanifest sw.js www/
-          if [ -d "assets" ]; then cp -r assets/* www/assets/ 2>/dev/null || true; fi
-
           ICON_SRC=""
-          for f in icon.png assets/icon.png assets/logo.png logo.png; do
+          for f in icon.png assets/icon.png JMA_Montezuma_v0.7.1_logo_*.png JMA_Montezuma_v0.7.1_logo_*.jpg; do
             if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
           done
-
           if [ -n "$ICON_SRC" ]; then
-            cp "$ICON_SRC" www/icon.png
-            cp "$ICON_SRC" www/assets/icon.png
-            cp "$ICON_SRC" .jma-icon.png
+            cp "$ICON_SRC" .jma-icon
             echo "Icono detectado: $ICON_SRC"
           else
-            echo "ADVERTENCIA: No se encontro icon.png en el repositorio"
+            echo "Sin icono nuevo; se conservan los recursos actuales del proyecto"
           fi
-
-      - name: Instalar Capacitor y crear proyecto Android
-        run: |
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "JMA MONTEZUMA" "com.jonathanmontezuma.jma" --web-dir=www
-          npx cap add android
-          npx cap sync android
 
       - name: Ajustar Manifest (Camara, Bluetooth y rotacion)
         run: |
@@ -57,7 +37,11 @@ jobs:
           from pathlib import Path
           import re
 
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          manifests = list(Path(".").rglob("AndroidManifest.xml"))
+          if not manifests:
+              raise SystemExit(0)
+
+          manifest = manifests[0]
           xml = manifest.read_text(encoding="utf-8")
 
           perms = [
@@ -81,37 +65,29 @@ jobs:
           manifest.write_text(xml, encoding="utf-8")
           PY
 
-      - name: Aplicar icono JMA MONTEZUMA en mipmap y adaptive icon
+      - name: Aplicar icono en mipmap (si existe)
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import shutil
 
-          src = Path(".jma-icon.png")
+          src = Path(".jma-icon")
           if not src.exists():
               raise SystemExit(0)
 
-          res = Path("android/app/src/main/res")
-          for d in res.glob("mipmap-*"):
-              if d.is_dir() and "anydpi" not in d.name:
-                  for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                      shutil.copy2(src, d / name if (name := fname) else d / fname)
-
-          anydpi = res / "mipmap-anydpi-v26"
-          if anydpi.exists():
-              adaptive = """<?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@android:color/black"/>
-              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-          </adaptive-icon>
-          """
-              for fname in ("ic_launcher.xml", "ic_launcher_round.xml"):
-                  (anydpi / fname).write_text(adaptive.strip() + "\n", encoding="utf-8")
+          for res in Path(".").rglob("res"):
+              if not (res / "values").exists() and not any((res / d).exists() for d in ("mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi")):
+                  continue
+              for d in res.glob("mipmap-*"):
+                  if d.is_dir() and "anydpi" not in d.name:
+                      for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                          target = d / fname
+                          if target.exists():
+                              shutil.copy2(src, target)
           PY
 
       - name: Compilar APK de depuracion (Debug)
         run: |
-          cd android
           chmod +x gradlew
           ./gradlew assembleDebug
 
@@ -119,4 +95,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: JMA-Montezuma-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: "**/build/outputs/apk/debug/*.apk"
