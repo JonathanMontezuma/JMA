@@ -52,6 +52,8 @@ jobs:
               <uses-feature android:name="android.hardware.camera" android:required="false" />
               <application
                   android:label="JMA Montezuma"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity
                       android:name=".MainActivity"
@@ -127,6 +129,67 @@ jobs:
             mkdir -p app/src/main/assets
             cp "$ICON_SRC" app/src/main/assets/jma_montezuma_logo.png
           fi
+
+      - name: Generar icono de lanzador (mipmap) y enlazarlo
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import glob, shutil, subprocess
+
+          candidates = [
+              "icon.png",
+              "assets/icon.png",
+              "app/src/main/assets/jma_montezuma_logo.png",
+          ]
+          candidates += sorted(glob.glob("JMA_Montezuma_v0.7.1_logo_*.png"))
+          candidates += sorted(glob.glob("JMA_Montezuma_v0.7.1_logo_*.jpg"))
+
+          src = next((Path(p) for p in candidates if Path(p).is_file()), None)
+          if not src:
+              raise SystemExit(0)
+
+          res_root = Path("app/src/main/res")
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+
+          try:
+              from PIL import Image
+              has_pil = True
+          except ImportError:
+              has_pil = False
+
+          for folder, px in sizes.items():
+              out_dir = res_root / folder
+              out_dir.mkdir(parents=True, exist_ok=True)
+              dst = out_dir / "ic_launcher.png"
+              dst_round = out_dir / "ic_launcher_round.png"
+              if has_pil:
+                  im = Image.open(src).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
+                  im.save(dst)
+                  im.save(dst_round)
+              elif shutil.study_convert := shutil.which("convert"):
+                  subprocess.run([shutil_convert, str(src), "-resize", f"{px}x{px}!", str(dst)], check=True)
+                  shutil.copy2(dst, dst_round)
+              else:
+                  shutil.copy2(src, dst)
+                  shutil.copy2(src, dst_round)
+
+          manifest = Path("app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              txt = manifest.read_text(encoding="utf-8")
+              if "android:icon=" not in txt:
+                  txt = txt.replace(
+                      "<application",
+                      '<application\n        android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"',
+                      1,
+                  )
+                  manifest.write_text(txt, encoding="utf-8")
+          PY
 
       - name: Compilar APK de depuracion (Debug)
         run: |
