@@ -1793,7 +1793,7 @@ class MainActivity : Activity() {
         col.addView(TextView(this).apply { text = infoLines; textSize = 14f; setTextColor(ink); setPadding(0, 0, 0, dp(10f)) })
 
         val table = TableLayout(this).apply {
-            isStretchColumns = true
+            setStretchAllColumns(true)
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) }
         }
         val headerBg = Color.rgb(243, 244, 246)
