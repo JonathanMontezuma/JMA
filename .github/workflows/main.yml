@@ -1,187 +1,122 @@
-name: JMA Montezuma APK (main)
+name: Build APK (JMA Montezuma)
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
-  build:
+  build-android:
     runs-on: ubuntu-latest
-
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Descomprimir paquetes ZIP
-        run: |
-          set -e
-          mkdir -p extracted
-          for f in $(find . -maxdepth 1 -type f ! -name "*.yml" ! -name "*.yaml" ! -name "*.md"); do
-            if file "$f" 2>/dev/null | grep -qi "zip archive"; then
-              unzip -qo "$f" -d extracted || true
-            fi
-          done
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
-      - name: Configurar Java 17
+      - name: Configurar Java 21
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '21'
 
-      - name: Configurar Android SDK (API 35)
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
-
-      - name: Configurar Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Preparar proyecto, logo JMA y JVM 17
+      - name: Preparar carpeta web (www) y localizar icono
         run: |
-          set -e
-          PROJECT_DIR=$(find extracted -maxdepth 4 -name "settings.gradle*" -printf "%h\n" | head -n 1 || true)
-          if [ -z "$PROJECT_DIR" ]; then
-            if ls settings.gradle* >/dev/null 2>&1; then
-              PROJECT_DIR="."
-            else
-              PROJECT_DIR="$GITHUB_WORKSPACE/extracted/jma_bootstrap"
-              mkdir -p "$PROJECT_DIR/app/src/main/java/com/jma/montezuma" "$PROJECT_DIR/gradle/wrapper"
-            fi
-          fi
+          mkdir -p www/assets
+          cp index.html app.js styles.css manifest.webmanifest sw.js www/
+          if [ -d "assets" ]; then cp -r assets/* www/assets/ 2>/dev/null || true; fi
 
           ICON_SRC=""
-          for candidate in \
-            "$GITHUB_WORKSPACE/assets/jma_icon.png" \
-            "$GITHUB_WORKSPACE/assets/jma_icon.jpg" \
-            "$GITHUB_WORKSPACE/assets/jma_icon.jpeg" \
-            "$GITHUB_WORKSPACE/assets/jma_icon.webp" \
-            $(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f \( -iname "*jma*.png" -o -iname "*jma*.jpg" -o -iname "*jma*.jpeg" -o -iname "*jma*.webp" -o -iname "*logo*.png" -o -iname "*icon*.png" \) 2>/dev/null | head -n 1)
-          do
-            if [ -n "$candidate" ] && [ -f "$candidate" ]; then
-              ICON_SRC="$candidate"
-              break
-            fi
-          done
-
-          mkdir -p "$PROJECT_DIR/app/src/main/res/drawable" "$PROJECT_DIR/gradle/wrapper"
-          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            mkdir -p "$PROJECT_DIR/app/src/main/res/mipmap-$d"
+          for f in icon.png assets/icon.png assets/logo.png logo.png; do
+            if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
           done
 
           if [ -n "$ICON_SRC" ]; then
-            echo "ICON_SRC=$ICON_SRC"
-            cp "$ICON_SRC" "$PROJECT_DIR/app/src/main/res/drawable/jma_logo.png"
-            for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-              for n in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
-                cp "$ICON_SRC" "$PROJECT_DIR/app/src/main/res/mipmap-$d/$n"
-              done
-            done
+            cp "$ICON_SRC" www/icon.png
+            cp "$ICON_SRC" www/assets/icon.png
+            cp "$ICON_SRC" .jma-icon.png
+            echo "Icono detectado: $ICON_SRC"
           else
-            echo "ICON_SRC=FALLBACK_TMP"
-            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > /tmp/jma_fallback.png
-            cp /tmp/jma_fallback.png "$PROJECT_DIR/app/src/main/res/drawable/jma_logo.png"
-            for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-              for n in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
-                cp /tmp/jma_fallback.png "$PROJECT_DIR/app/src/main/res/mipmap-$d/$n"
-              done
-            done
+            echo "ADVERTENCIA: No se encontro icon.png en el repositorio"
           fi
 
-          for gp in "$PROJECT_DIR/gradle.properties" "$GITHUB_WORKSPACE/gradle.properties"; do
-            if [ -f "$gp" ]; then
-              sed -i 's/^org\.gradle\.java\.home=/# org.gradle.java.home=/g' "$gp" || true
-            fi
-          done
+      - name: Instalar Capacitor y crear proyecto Android
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "JMA MONTEZUMA" "com.jonathanmontezuma.jma" --web-dir=www
+          npx cap add android
+          npx cap sync android
 
-          export WORKSPACE_ROOT="$GITHUB_WORKSPACE"
+      - name: Ajustar Manifest (Camara, Bluetooth y rotacion)
+        run: |
           python3 - <<'PY'
-          import os, re
           from pathlib import Path
+          import re
 
-          root = Path(os.environ["WORKSPACE_ROOT"])
-          targets = ("CartLine", "Receipt")
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          xml = manifest.read_text(encoding="utf-8")
 
-          pat_decl = re.compile(
-              r'\b(?:private|internal)(\s+(?:data|sealed|value|inner)?\s*(?:class|interface|object|fun)\s+(?:' +
-              '|'.join(targets) + r')\b)'
-          )
+          perms = [
+              '<uses-permission android:name="android.permission.CAMERA" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />',
+              '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+              '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+          ]
 
-          for kt in root.rglob("*.kt"):
-              txt = kt.read_text(encoding="utf-8", errors="ignore")
-              new_txt = pat_decl.sub(r'\1', txt)
-              if kt.name == "PosDb.kt":
-                  new_txt = re.sub(
-                      r'(?m)^([ \t]*)(?:private|internal)([ \t]+(?:suspend[ \t]+)?fun[ \t]+)',
-                      r'\1\2',
-                      new_txt
-                  )
-              if new_txt != txt:
-                  kt.write_text(new_txt, encoding="utf-8")
+          if "android.permission.CAMERA" not in xml and "<application" in xml:
+              block = "    " + "\n    ".join(perms) + "\n"
+              xml = xml.replace("<application", block + "    <application", 1)
+
+          if 'android:screenOrientation=' in xml:
+              xml = re.sub(r'android:screenOrientation="[^"]+"', 'android:screenOrientation="fullUser"', xml)
+          elif '<activity' in xml:
+              xml = xml.replace('<activity', '<activity android:screenOrientation="fullUser"', 1)
+
+          manifest.write_text(xml, encoding="utf-8")
           PY
 
-          cat <<'EOF' > /tmp/jvm17.init.gradle
-          gradle.allprojects { project ->
-            project.afterEvaluate { p ->
-              if (p.extensions.findByName('android') != null) {
-                try {
-                  p.android.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
-                  p.android.compileOptions.targetCompatibility = JavaVersion.VERSION_17
-                } catch (ignored) {}
-              }
-              p.tasks.configureEach { task ->
-                if (task.name.startsWith('compile') && task.name.endsWith('JavaWithJavac')) {
-                  try {
-                    task.sourceCompatibility = '17'
-                    task.targetCompatibility = '17'
-                  } catch (ignored) {}
-                }
-                if (task.name.startsWith('compile') && task.name.endsWith('Kotlin')) {
-                  try {
-                    if (task.hasProperty('kotlinOptions')) {
-                      task.kotlinOptions.jvmTarget = '17'
-                    }
-                  } catch (ignored) {}
-                  try {
-                    if (task.hasProperty('compilerOptions') && task.compilerOptions.hasProperty('jvmTarget')) {
-                      def t = task.compilerOptions.jvmTarget
-                      def enumClass = Class.forName('org.jetbrains.kotlin.gradle.dsl.JvmTarget')
-                      t.set(Enum.valueOf(enumClass, 'JVM_17'))
-                    }
-                  } catch (ignored) {}
-                }
-              }
-            }
-          }
-          EOF
-
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            gradle -p "$PROJECT_DIR" wrapper --gradle-version 8.9 --distribution-type bin
-          fi
-          chmod +x "$PROJECT_DIR/gradlew"
-          set +e
-          "$PROJECT_DIR/gradlew" -p "$PROJECT_DIR" --init-script /tmp/jvm17.init.gradle assembleDebug --console=plain > /tmp/gradle.log 2>&1
-          RC=$?
-          set -e
-          cat /tmp/gradle.log
-          if [ "$RC" -ne 0 ]; then
-            echo "=== RESUMEN ERRORES ==="
-            grep -nE "^e:|FAILURE:|Execution failed|Cannot access|Unresolved|exposes|error:" /tmp/gradle.log | head -n 40 || tail -n 40 /tmp/gradle.log
-            exit "$RC"
-          fi
-
-      - name: Empaquetar APK
+      - name: Aplicar icono JMA MONTEZUMA en mipmap y adaptive icon
         run: |
-          set -e
-          APK_PATH=$(find "$GITHUB_WORKSPACE" -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
-          test -n "$APK_PATH"
-          mkdir -p artifacts
-          cp "$APK_PATH" "artifacts/JMA-Montezuma-v0.7.1-debug.apk"
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
 
-      - name: Subir APK
+          src = Path(".jma-icon.png")
+          if not src.exists():
+              raise SystemExit(0)
+
+          res = Path("android/app/src/main/res")
+          for d in res.glob("mipmap-*"):
+              if d.is_dir() and "anydpi" not in d.name:
+                  for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                      shutil.copy2(src, d / name if (name := fname) else d / fname)
+
+          anydpi = res / "mipmap-anydpi-v26"
+          if anydpi.exists():
+              adaptive = """<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/black"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          """
+              for fname in ("ic_launcher.xml", "ic_launcher_round.xml"):
+                  (anydpi / fname).write_text(adaptive.strip() + "\n", encoding="utf-8")
+          PY
+
+      - name: Compilar APK de depuracion (Debug)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Subir APK como Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JMA-Montezuma-v0.7.1-debug
-          path: artifacts/JMA-Montezuma-v0.7.1-debug.apk
+          name: JMA-Montezuma-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
