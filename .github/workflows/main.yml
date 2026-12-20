@@ -18,95 +18,104 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurar Gradle
+      - name: Instalar Gradle CLI si falta gradlew
+        if: "!hashFiles('gradlew')"
         uses: gradle/actions/setup-gradle@v4
 
       - name: Preparar estructura Android si falta gradlew
         run: |
-          if [ ! -f "gradlew" ]; then
-            mkdir -p app/src/main/java/com/jma/montezuma/pos app/src/main/res/values
-            if [ -f "MainActivity.kt" ] && [ ! -f "app/src/main/java/com/jma/montezuma/pos/MainActivity.kt" ]; then
-              cp MainActivity.kt app/src/main/java/com/jma/montezuma/pos/MainActivity.kt
-            fi
-            if [ ! -f "app/src/main/AndroidManifest.xml" ]; then
-              cat > app/src/main/AndroidManifest.xml <<'EOF'
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <application
-        android:label="JMA Montezuma"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:screenOrientation="fullUser">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.provider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-    </application>
-</manifest>
-EOF
-            fi
-            mkdir -p app/src/main/res/xml
-            if [ ! -f "app/src/main/res/xml/file_paths.xml" ]; then
-              cat > app/src/main/res/xml/file_paths.xml <<'EOF'
-<paths>
-    <files-path name="receipts" path="receipts/" />
-</paths>
-EOF
-            fi
-            if [ ! -f "settings.gradle.kts" ]; then
-              cat > settings.gradle.kts <<'EOF'
-rootProject.name = "JMA"
-include(":app")
-EOF
-            fi
-            if [ ! -f "app/build.gradle.kts" ]; then
-              cat > app/build.gradle.kts <<'EOF'
-plugins {
-    id("com.android.application") version "8.5.2"
-    id("org.jetbrains.kotlin.android") version "1.9.24"
-}
-android {
-    namespace = "com.jma.montezuma.pos"
-    compileSdk = 34
-    defaultConfig {
-        applicationId = "com.jma.montezuma.pos"
-        minSdk = 24
-        targetSdk = 34
-        versionCode = 7
-        versionName = "0.7"
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
-    kotlinOptions {
-        jvmTarget = "21"
-    }
-}
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-}
-EOF
-            fi
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          if Path("gradlew").exists():
+              raise SystemExit(0)
+
+          base = Path("app/src/main")
+          (base / "java/com/jma/montezuma/pos").mkdir(parents=True, exist_ok=True)
+          (base / "res/xml").mkdir(parents=True, exist_ok=True)
+          (base / "res/values").mkdir(parents=True, exist_ok=True)
+
+          src_main = Path("MainActivity.kt")
+          dst_main = base / "java/com/jma/montezuma/pos/MainActivity.kt"
+          if src_main.exists() and not dst_main.exists():
+              shutil.copy2(src_main, dst_main)
+
+          manifest = base / "AndroidManifest.xml"
+          if not manifest.exists():
+              manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <application
+                  android:label="JMA Montezuma"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="fullUser">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.provider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          """, encoding="utf-8")
+
+          file_paths = base / "res/xml/file_paths.xml"
+          if not file_paths.exists():
+              file_paths.write_text("""<paths>
+              <files-path name="receipts" path="receipts/" />
+          </paths>
+          """, encoding="utf-8")
+
+          settings = Path("settings.gradle.kts")
+          if not settings.exists():
+              settings.write_text('rootProject.name = "JMA"\ninclude(":app")\n', encoding="utf-8")
+
+          app_gradle = Path("app/build.gradle.kts")
+          if not app_gradle.exists():
+              app_gradle.write_text("""plugins {
+              id("com.android.application") version "8.5.2"
+              id("org.jetbrains.kotlin.android") version "1.9.24"
+          }
+          android {
+              namespace = "com.jma.montezuma.pos"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.jma.montezuma.pos"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 7
+                  versionName = "0.7"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_21
+                  targetCompatibility = JavaVersion.VERSION_21
+              }
+              kotlinOptions {
+                  jvmTarget = "21"
+              }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+          }
+          """, encoding="utf-8")
+          PY
 
       - name: Localizar icono JMA Montezuma
         run: |
@@ -115,7 +124,6 @@ EOF
             if [ -f "$f" ]; then ICON_SRC="$f"; break; fi
           done
           if [ -n "$ICON_SRC" ]; then
-            cp "$ICON_SRC" .jma-icon
             mkdir -p app/src/main/assets
             cp "$ICON_SRC" app/src/main/assets/jma_montezuma_logo.png
           fi
