@@ -128,13 +128,16 @@ jobs:
           if [ -n "$ICON_SRC" ]; then
             mkdir -p app/src/main/assets
             cp "$ICON_SRC" app/src/main/assets/jma_montezuma_logo.png
+            echo "Logo copiado desde: $ICON_SRC"
+          else
+            echo "No se encontro archivo de logo en candidatos"
           fi
 
       - name: Generar icono de lanzador (mipmap) y enlazarlo
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import glob, shutil, subprocess
+          import base64, glob, shutil, subprocess
 
           candidates = [
               "icon.png",
@@ -143,10 +146,10 @@ jobs:
           ]
           candidates += sorted(glob.glob("JMA_Montezuma_v0.7.1_logo_*.png"))
           candidates += sorted(glob.glob("JMA_Montezuma_v0.7.1_logo_*.jpg"))
+          candidates += sorted(glob.glob("*logo*.png"))
+          candidates += sorted(glob.glob("*logo*.jpg"))
 
           src = next((Path(p) for p in candidates if Path(p).is_file()), None)
-          if not src:
-              raise SystemExit(0)
 
           res_root = Path("app/src/main/res")
           sizes = {
@@ -164,22 +167,28 @@ jobs:
               has_pil = False
 
           convert_bin = shutil.which("convert")
+          fallback_png = base64.b64decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+          )
 
           for folder, px in sizes.items():
               out_dir = res_root / folder
               out_dir.mkdir(parents=True, exist_ok=True)
               dst = out_dir / "ic_launcher.png"
               dst_round = out_dir / "ic_launcher_round.png"
-              if has_pil:
+              if src and has_pil:
                   im = Image.open(src).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
                   im.save(dst)
                   im.save(dst_round)
-              elif convert_bin:
+              elif src and convert_bin:
                   subprocess.run([convert_bin, str(src), "-resize", f"{px}x{px}!", str(dst)], check=True)
                   shutil.copy2(dst, dst_round)
-              else:
+              elif src:
                   shutil.copy2(src, dst)
                   shutil.copy2(src, dst_round)
+              else:
+                  dst.write_bytes(fallback_png)
+                  dst_round.write_bytes(fallback_png)
 
           manifest = Path("app/src/main/AndroidManifest.xml")
           if manifest.exists():
