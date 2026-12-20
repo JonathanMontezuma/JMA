@@ -289,7 +289,8 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
     }
 
     fun reverseSale(id: Long, action: String, reason: String, actor: String) {
-        require(action == "ANULADA" || action == "DEVUELTA") && reason.isNotBlank()
+        require(action == "ANULADA" || action == "DEVUELTA")
+        require(reason.isNotBlank())
         val d = writableDatabase; d.beginTransaction()
         try {
             val status = d.rawQuery("SELECT status FROM sales WHERE id=?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
