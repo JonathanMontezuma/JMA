@@ -35,7 +35,9 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
@@ -44,6 +46,7 @@ import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.Executors
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -231,9 +234,27 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         else CartLine(it.getLong(0), it.getString(1), 1.0, it.getDouble(2), it.getDouble(3), if (applyAffiliateDiscount) it.getDouble(4) else 0.0)
     }
 
-    fun findProduct(q: String): Long? = readableDatabase.rawQuery(
-        "SELECT id FROM products WHERE active=1 AND (barcode=? OR name LIKE ?) LIMIT 1", arrayOf(q, "%$q%")
-    ).use { if (it.moveToFirst()) it.getLong(0) else null }
+    fun findProduct(q: String): Long? {
+        val clean = q.trim()
+        if (clean.isEmpty()) return null
+        readableDatabase.rawQuery(
+            "SELECT id FROM products WHERE active=1 AND barcode=? LIMIT 1",
+            arrayOf(clean)
+        ).use { if (it.moveToFirst()) return it.getLong(0) }
+
+        val trimmedZeros = clean.trimStart('0')
+        if (trimmedZeros.isNotEmpty() && trimmedZeros != clean) {
+            readableDatabase.rawQuery(
+                "SELECT id FROM products WHERE active=1 AND (barcode=? OR LTRIM(barcode, '0')=?) LIMIT 1",
+                arrayOf(trimmedZeros, trimmedZeros)
+            ).use { if (it.moveToFirst()) return it.getLong(0) }
+        }
+
+        return readableDatabase.rawQuery(
+            "SELECT id FROM products WHERE active=1 AND name LIKE ? LIMIT 1",
+            arrayOf("%$clean%")
+        ).use { if (it.moveToFirst()) it.getLong(0) else null }
+    }
 
     fun addCustomer(c: String, n: String, e: String) {
         require(c.isNotBlank() && n.isNotBlank() && e.contains("@"))
@@ -451,7 +472,23 @@ class MainActivity : Activity() {
     private var productBarcodeField: EditText? = null
     private var lastScannedCode = ""
     private var lastScanTimeMs = 0L
-    private val barcodeReader = MultiFormatReader()
+    private val scanExecutor = Executors.newSingleThreadExecutor()
+    private val barcodeReader = MultiFormatReader().apply {
+        setHints(
+            mapOf(
+                DecodeHintType.POSSIBLE_FORMATS to listOf(
+                    BarcodeFormat.EAN_13,
+                    BarcodeFormat.EAN_8,
+                    BarcodeFormat.UPC_A,
+                    BarcodeFormat.UPC_E,
+                    BarcodeFormat.CODE_128,
+                    BarcodeFormat.CODE_39,
+                    BarcodeFormat.ITF
+                ),
+                DecodeHintType.TRY_HARDER to true
+            )
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -459,6 +496,11 @@ class MainActivity : Activity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         db = PosDb(this)
         if (db.countUsers() == 0) firstAdmin() else login()
+    }
+
+    override fun onDestroy() {
+        scanExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun firstAdmin() = authShell("Configurar administrador", true)
@@ -1326,7 +1368,6 @@ class MainActivity : Activity() {
         val sellerClean = sellerNameOnly(r.seller)
         val hasAffiliate = r.isAffiliate && r.email.isNotBlank()
 
-        // 1) Logotipo al inicio del encabezado
         receiptBitmap()?.let { bmp ->
             val ratio = minOf(155f / bmp.width.coerceAtLeast(1), 86f / bmp.height.coerceAtLeast(1))
             val drawW = bmp.width * ratio; val drawH = bmp.height * ratio
@@ -1334,7 +1375,6 @@ class MainActivity : Activity() {
             y += drawH + 16f
         }
 
-        // 2) Descripción y detalles
         canvas.drawText(docTitle, centerX, y, titlePaint); y += 25f
         canvas.drawText("Factura # ${r.number} · Fecha: ${r.date}", centerX, y, subCenter); y += 20f
         canvas.drawText(db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }, centerX, y, brandPaint); y += 22f
@@ -1348,7 +1388,6 @@ class MainActivity : Activity() {
 
         canvas.drawLine(marginX, y, pageWidth - marginX, y, linePaint); y += 22f
 
-        // 3) Vendedor (sin PIN) y cliente afiliado
         canvas.drawText("Vendedor: $sellerClean", marginX + 4f, y, regLeft); y += 20f
         val customerLine = if (hasAffiliate) "Clientes (Afiliado): ${r.customer}" else "Cliente: ${r.customer}"
         canvas.drawText(customerLine, marginX + 4f, y, boldLeft); y += 24f
@@ -1456,6 +1495,7 @@ class MainActivity : Activity() {
 
         val darkBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.rgb(12, 13, 16), 16f); setPadding(dp(14f), dp(14f), dp(14f), dp(16f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         var torchOn = false; var useFront = false; var camera: android.hardware.Camera? = null
+        var isHandlingScan = false
 
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnCam = Button(this).apply { text = "Cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(42f)).apply { rightMargin = dp(8f) } }
@@ -1497,34 +1537,68 @@ class MainActivity : Activity() {
                 camera = null
             } catch (_: Exception) { }
         }
+        fun rotateYuv90Cw(data: ByteArray, w: Int, h: Int): Pair<ByteArray, Pair<Int, Int>> {
+            val out = ByteArray(w * h)
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    out[x * h + (h - 1 - y)] = data[y * w + x]
+                }
+            }
+            return out to (h to w)
+        }
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera()
+            isHandlingScan = false
             try {
                 val camId = if (useFront) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
                 val c = android.hardware.Camera.open(camId)
                 c.setDisplayOrientation(90)
                 c.parameters = c.parameters.apply {
                     flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
-                    if (supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                        focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                    } else if (supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true) {
-                        focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
+                    val focusModes = supportedFocusModes
+                    when {
+                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true ->
+                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true ->
+                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
                     }
                 }
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallback { data, cam ->
+                    if (isHandlingScan) return@setPreviewCallback
                     val size = cam.parameters.previewSize ?: return@setPreviewCallback
                     val now = System.currentTimeMillis()
-                    if (now - lastScanTimeMs < 900L) return@setPreviewCallback
-                    try {
-                        val source = PlanarYUVLuminanceSource(data, size.width, size.height, 0, 0, size.width, size.height, false)
-                        val result = barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-                        val text = result?.text?.trim().orEmpty()
-                        if (text.isNotBlank() && (text != lastScannedCode || now - lastScanTimeMs > 2500L)) {
-                            lastScannedCode = text; lastScanTimeMs = now
-                            releaseCamera(); dialog.dismiss(); handleScannedCode(text)
-                        }
-                    } catch (_: Exception) { } finally { barcodeReader.reset() }
+                    if (now - lastScanTimeMs < 350L) return@setPreviewCallback
+                    val frameCopy = data.copyOf()
+                    val w = size.width
+                    val h = size.height
+
+                    scanExecutor.execute {
+                        if (isHandlingScan) return@execute
+                        try {
+                            val (rotated, dims) = rotateYuv90Cw(frameCopy, w, h)
+                            val rw = dims.first
+                            val rh = dims.second
+                            val cropW = (rw * 0.9f).toInt().coerceAtLeast(1)
+                            val cropH = (rh * 0.45f).toInt().coerceAtLeast(1)
+                            val left = ((rw - cropW) / 2).coerceAtLeast(0)
+                            val top = ((rh - cropH) / 2).coerceAtLeast(0)
+
+                            val source = PlanarYUVLuminanceSource(rotated, rw, rh, left, top, cropW, cropH, false)
+                            val result = barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+                            val text = result?.text?.trim().orEmpty()
+                            if (text.isNotBlank() && (text != lastScannedCode || now - lastScanTimeMs > 2000L)) {
+                                isHandlingScan = true
+                                lastScannedCode = text
+                                lastScanTimeMs = System.currentTimeMillis()
+                                runOnUiThread {
+                                    releaseCamera()
+                                    dialog.dismiss()
+                                    handleScannedCode(text)
+                                }
+                            }
+                        } catch (_: Exception) { } finally { barcodeReader.reset() }
+                    }
                 }
                 c.startPreview(); camera = c; torchOn = false
             } catch (_: Exception) { msg("No se pudo iniciar la cámara del escáner") }
@@ -1552,8 +1626,22 @@ class MainActivity : Activity() {
 
     private fun handleScannedCode(code: String) {
         playScanBeep()
-        if (scanPurpose == "PRODUCT") { productBarcodeField?.setText(code); msg("Código: $code") }
-        else if (scanPurpose == "SALE") { db.findProduct(code)?.let { addToCart(it) } ?: msg("No encontrado: $code") }
+        val clean = code.trim()
+        when (scanPurpose) {
+            "PRODUCT" -> {
+                productBarcodeField?.setText(clean)
+                msg("Código: $clean")
+            }
+            "SALE" -> {
+                val foundId = db.findProduct(clean)
+                if (foundId != null) {
+                    addToCart(foundId)
+                    msg("Agregado a caja: $clean")
+                } else {
+                    msg("No encontrado en inventario: $clean")
+                }
+            }
+        }
         scanPurpose = ""
     }
 
