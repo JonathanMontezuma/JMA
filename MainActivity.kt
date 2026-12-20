@@ -35,6 +35,10 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
@@ -445,6 +449,9 @@ class MainActivity : Activity() {
     private var selectedCedula: String? = null
     private var scanPurpose = ""
     private var productBarcodeField: EditText? = null
+    private var lastScannedCode = ""
+    private var lastScanTimeMs = 0L
+    private val barcodeReader = MultiFormatReader()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1481,16 +1488,46 @@ class MainActivity : Activity() {
                 camera?.parameters?.let { p -> p.flashMode = if (enable) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF; camera?.parameters = p; torchOn = enable }
             } catch (_: Exception) { msg("Linterna no disponible") }
         }
-        fun releaseCamera() { try { setTorch(false); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { } }
+        fun releaseCamera() {
+            try {
+                setTorch(false)
+                camera?.setPreviewCallback(null)
+                camera?.stopPreview()
+                camera?.release()
+                camera = null
+            } catch (_: Exception) { }
+        }
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera()
             try {
                 val camId = if (useFront) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
                 val c = android.hardware.Camera.open(camId)
                 c.setDisplayOrientation(90)
-                c.parameters = c.parameters.apply { flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF }
-                c.setPreviewDisplay(holder); c.startPreview(); camera = c; torchOn = false
-            } catch (_: Exception) { }
+                c.parameters = c.parameters.apply {
+                    flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
+                    if (supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
+                        focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    } else if (supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true) {
+                        focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
+                    }
+                }
+                c.setPreviewDisplay(holder)
+                c.setPreviewCallback { data, cam ->
+                    val size = cam.parameters.previewSize ?: return@setPreviewCallback
+                    val now = System.currentTimeMillis()
+                    if (now - lastScanTimeMs < 900L) return@setPreviewCallback
+                    try {
+                        val source = PlanarYUVLuminanceSource(data, size.width, size.height, 0, 0, size.width, size.height, false)
+                        val result = barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+                        val text = result?.text?.trim().orEmpty()
+                        if (text.isNotBlank() && (text != lastScannedCode || now - lastScanTimeMs > 2500L)) {
+                            lastScannedCode = text; lastScanTimeMs = now
+                            releaseCamera(); dialog.dismiss(); handleScannedCode(text)
+                        }
+                    } catch (_: Exception) { } finally { barcodeReader.reset() }
+                }
+                c.startPreview(); camera = c; torchOn = false
+            } catch (_: Exception) { msg("No se pudo iniciar la cámara del escáner") }
         }
 
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
