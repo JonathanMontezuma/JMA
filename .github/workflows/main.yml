@@ -18,6 +18,96 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Preparar estructura Android si falta gradlew
+        run: |
+          if [ ! -f "gradlew" ]; then
+            mkdir -p app/src/main/java/com/jma/montezuma/pos app/src/main/res/values
+            if [ -f "MainActivity.kt" ] && [ ! -f "app/src/main/java/com/jma/montezuma/pos/MainActivity.kt" ]; then
+              cp MainActivity.kt app/src/main/java/com/jma/montezuma/pos/MainActivity.kt
+            fi
+            if [ ! -f "app/src/main/AndroidManifest.xml" ]; then
+              cat > app/src/main/AndroidManifest.xml <<'EOF'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <application
+        android:label="JMA Montezuma"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="fullUser">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.provider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>
+EOF
+            fi
+            mkdir -p app/src/main/res/xml
+            if [ ! -f "app/src/main/res/xml/file_paths.xml" ]; then
+              cat > app/src/main/res/xml/file_paths.xml <<'EOF'
+<paths>
+    <files-path name="receipts" path="receipts/" />
+</paths>
+EOF
+            fi
+            if [ ! -f "settings.gradle.kts" ]; then
+              cat > settings.gradle.kts <<'EOF'
+rootProject.name = "JMA"
+include(":app")
+EOF
+            fi
+            if [ ! -f "app/build.gradle.kts" ]; then
+              cat > app/build.gradle.kts <<'EOF'
+plugins {
+    id("com.android.application") version "8.5.2"
+    id("org.jetbrains.kotlin.android") version "1.9.24"
+}
+android {
+    namespace = "com.jma.montezuma.pos"
+    compileSdk = 34
+    defaultConfig {
+        applicationId = "com.jma.montezuma.pos"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 7
+        versionName = "0.7"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+    kotlinOptions {
+        jvmTarget = "21"
+    }
+}
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+EOF
+            fi
+          fi
+
       - name: Localizar icono JMA Montezuma
         run: |
           ICON_SRC=""
@@ -26,70 +116,18 @@ jobs:
           done
           if [ -n "$ICON_SRC" ]; then
             cp "$ICON_SRC" .jma-icon
-            echo "Icono detectado: $ICON_SRC"
-          else
-            echo "Sin icono nuevo; se conservan los recursos actuales del proyecto"
+            mkdir -p app/src/main/assets
+            cp "$ICON_SRC" app/src/main/assets/jma_montezuma_logo.png
           fi
-
-      - name: Ajustar Manifest (Camara, Bluetooth y rotacion)
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          manifests = list(Path(".").rglob("AndroidManifest.xml"))
-          if not manifests:
-              raise SystemExit(0)
-
-          manifest = manifests[0]
-          xml = manifest.read_text(encoding="utf-8")
-
-          perms = [
-              '<uses-permission android:name="android.permission.CAMERA" />',
-              '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
-              '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />',
-              '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />',
-              '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
-              '<uses-feature android:name="android.hardware.camera" android:required="false" />',
-          ]
-
-          if "android.permission.CAMERA" not in xml and "<application" in xml:
-              block = "    " + "\n    ".join(perms) + "\n"
-              xml = xml.replace("<application", block + "    <application", 1)
-
-          if 'android:screenOrientation=' in xml:
-              xml = re.sub(r'android:screenOrientation="[^"]+"', 'android:screenOrientation="fullUser"', xml)
-          elif '<activity' in xml:
-              xml = xml.replace('<activity', '<activity android:screenOrientation="fullUser"', 1)
-
-          manifest.write_text(xml, encoding="utf-8")
-          PY
-
-      - name: Aplicar icono en mipmap (si existe)
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import shutil
-
-          src = Path(".jma-icon")
-          if not src.exists():
-              raise SystemExit(0)
-
-          for res in Path(".").rglob("res"):
-              if not (res / "values").exists() and not any((res / d).exists() for d in ("mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi")):
-                  continue
-              for d in res.glob("mipmap-*"):
-                  if d.is_dir() and "anydpi" not in d.name:
-                      for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                          target = d / fname
-                          if target.exists():
-                              shutil.copy2(src, target)
-          PY
 
       - name: Compilar APK de depuracion (Debug)
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug --no-daemon
+          fi
 
       - name: Subir APK como Artifact
         uses: actions/upload-artifact@v4
