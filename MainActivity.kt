@@ -513,6 +513,7 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = dp(v.toFloat())
     private fun msg(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     private fun logoBitmap(): Bitmap? {
