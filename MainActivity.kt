@@ -744,7 +744,7 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun receiptBitmap(): Bitmap? {
+    private fun uploadedReceiptLogoBitmap(): Bitmap? {
         val localPath = db.setting("receipt_logo_path", "")
         if (localPath.isNotBlank()) {
             val f = File(localPath)
@@ -754,8 +754,10 @@ class MainActivity : Activity() {
         if (rawUri.isNotBlank()) {
             try { contentResolver.openInputStream(Uri.parse(rawUri))?.use { return BitmapFactory.decodeStream(it) } } catch (_: Exception) { }
         }
-        return logoBitmap()
+        return null
     }
+
+    private fun receiptBitmap(): Bitmap? = uploadedReceiptLogoBitmap() ?: logoBitmap()
 
     private fun receiptLogoSizePx(): Pair<Int, Int> = when (db.setting("receipt_logo_size", "MEDIANO")) {
         "PEQUEÑO" -> dp(100f) to dp(48f)
@@ -806,13 +808,21 @@ class MainActivity : Activity() {
         sc.addView(col); outer.addView(sc); setContentView(outer)
         bindSafeInsets(outer, col, baseTopPad = 14)
 
-        val iv = ImageView(this).apply {
-            val bmp = logoBitmap()
-            if (bmp != null) setImageBitmap(bmp) else setImageResource(android.R.drawable.ic_menu_gallery)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(130f), dp(130f)).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val uploadedLogo = uploadedReceiptLogoBitmap()
+        if (uploadedLogo != null) {
+            val (w, h) = receiptLogoSizePx()
+            val iv = ImageView(this).apply {
+                setImageBitmap(uploadedLogo)
+                setBackgroundColor(Color.TRANSPARENT)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = true
+                layoutParams = LinearLayout.LayoutParams(w, h).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(4f)
+                }
+            }
+            col.addView(iv)
         }
-        col.addView(iv)
         col.addView(TextView(this).apply { text = "JMA MONTEZUMA"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); setPadding(0, dp(6f), 0, dp(12f)) })
 
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 24f); setPadding(dp(18f), dp(20f), dp(18f), dp(20f)) }
@@ -2010,27 +2020,79 @@ class MainActivity : Activity() {
             setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
             layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(16f); rightMargin = dp(16f) }
         }
-        var camera: android.hardware.Camera? = null
-        val isDecoding = AtomicBoolean(false); val dialogOpen = AtomicBoolean(true)
-        var scanCount = 0; var lastAcceptedAtMs = 0L
 
-        val statusTv = TextView(this).apply { text = "Apunta al código de barras"; textSize = 13f; setTextColor(Color.rgb(180, 255, 200)) }
-        val previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(138, 138, 138)); layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(12f) } }
+        var camera: android.hardware.Camera? = null
+        var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+        var torchOn = false
+        var previewW = 1
+        var previewH = 1
+        var frameW = 1
+        var frameH = 1
+        val isDecoding = AtomicBoolean(false)
+        val dialogOpen = AtomicBoolean(true)
+        var scanCount = 0
+        var lastAcceptedAtMs = 0L
+
+        val statusTv = TextView(this).apply { text = "Apunta al código de barras"; textSize = 13f; setTextColor(Color.rgb(22, 101, 52)) }
+        val previewFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(24, 27, 32))
+            clipChildren = true
+            layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(12f); bottomMargin = dp(10f) }
+        }
         val surfaceView = SurfaceView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
         previewFrame.addView(surfaceView)
 
+        val controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) }
+        }
+        val btnTorch = Button(this).apply {
+            text = "Linterna: OFF"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(8f) }
+        }
+        val btnRotate = Button(this).apply {
+            text = "Rotar cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f)
+        }
+        controlsRow.addView(btnTorch)
+        controlsRow.addView(btnRotate)
+
         val btnCloseScan = Button(this).apply { text = "Cerrar escáner"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f) }
-        card.addView(statusTv); card.addView(previewFrame); card.addView(btnCloseScan); root.addView(card); dialog.setContentView(root)
+        card.addView(statusTv); card.addView(previewFrame); card.addView(controlsRow); card.addView(btnCloseScan)
+        root.addView(card); dialog.setContentView(root)
+
+        fun applyAspectTransform() {
+            if (frameW <= 0 || frameH <= 0 || previewW <= 0 || previewH <= 0) return
+            val rotatedPreviewW = previewH.toFloat()
+            val rotatedPreviewH = previewW.toFloat()
+            val viewRatio = frameW.toFloat() / frameH.toFloat()
+            val camRatio = rotatedPreviewW / rotatedPreviewH
+            var scaleX = 1f
+            var scaleY = 1f
+            if (camRatio > viewRatio) {
+                scaleX = camRatio / viewRatio
+            } else {
+                scaleY = viewRatio / camRatio
+            }
+            surfaceView.pivotX = frameW / 2f
+            surfaceView.pivotY = frameH / 2f
+            surfaceView.scaleX = scaleX
+            surfaceView.scaleY = scaleY
+        }
 
         fun releaseCamera() {
             dialogOpen.set(false)
-            try { camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { }
+            torchOn = false
+            btnTorch.text = "Linterna: OFF"
+            try { camera?.setPreviewCallbackWithBuffer(null); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { }
         }
+
         fun rotateYuv90CW(src: ByteArray, w: Int, h: Int): ByteArray {
             val dst = ByteArray(w * h)
             for (x in 0 until w) for (y in 0 until h) dst[x * h + (h - 1 - y)] = src[y * w + x]
             return dst
         }
+
         fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? {
             val source = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
             for (bin in listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))) {
@@ -2041,18 +2103,54 @@ class MainActivity : Activity() {
             }
             return null
         }
+
+        fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int): android.hardware.Camera.Size {
+            val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f
+            return sizes.minByOrNull { sz ->
+                val ratio = sz.width.toFloat() / sz.height.toFloat()
+                kotlin.math.abs(ratio - targetRatio) * 1000f + kotlin.math.abs(sz.width - 1280) * 0.01f
+            } ?: sizes.first()
+        }
+
         fun startCameraPreview(holder: SurfaceHolder) {
-            releaseCamera(); dialogOpen.set(true); isDecoding.set(false)
+            releaseCamera()
+            dialogOpen.set(true)
+            isDecoding.set(false)
             try {
-                val c = android.hardware.Camera.open(android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK).apply { setDisplayOrientation(90) }
-                val params = c.parameters.apply { previewFormat = ImageFormat.NV21 }
-                c.parameters = params; c.setPreviewDisplay(holder)
+                val info = android.hardware.Camera.CameraInfo()
+                android.hardware.Camera.getCameraInfo(cameraId, info)
+                val c = android.hardware.Camera.open(cameraId)
+                val displayOrientation = if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    (360 - (info.orientation % 360)) % 360
+                } else {
+                    (info.orientation - 0 + 360) % 360
+                }
+                c.setDisplayOrientation(displayOrientation)
+
+                val params = c.parameters
+                val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1))
+                params.setPreviewSize(chosen.width, chosen.height)
+                params.previewFormat = ImageFormat.NV21
+                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
+                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                }
+                c.parameters = params
+                previewW = chosen.width
+                previewH = chosen.height
+                applyAspectTransform()
+
+                val supportsTorch = params.supportedFlashModes?.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH) == true
+                btnTorch.isEnabled = supportsTorch
+                btnTorch.alpha = if (supportsTorch) 1f else 0.45f
+
+                c.setPreviewDisplay(holder)
                 c.setPreviewCallbackWithBuffer { data, cam ->
                     if (!dialogOpen.get() || data == null || !isDecoding.compareAndSet(false, true)) return@setPreviewCallbackWithBuffer
                     val size = cam.parameters.previewSize
                     scanExecutor.execute {
                         try {
-                            val text = tryDecodeLuminance(data, size.width, size.height) ?: tryDecodeLuminance(rotateYuv90CW(data, size.width, size.height), size.height, size.width)
+                            val text = tryDecodeLuminance(data, size.width, size.height)
+                                ?: tryDecodeLuminance(rotateYuv90CW(data, size.width, size.height), size.height, size.width)
                             val now = System.currentTimeMillis()
                             if (!text.isNullOrBlank() && now - lastAcceptedAtMs >= 500L) {
                                 lastAcceptedAtMs = now
@@ -2061,24 +2159,72 @@ class MainActivity : Activity() {
                                     val closeAfter = scanPurpose == "PRODUCT_FORM" || scanPurpose == "RETURN_RECEIPT"
                                     if (handleScannedCodeContinuous(text)) {
                                         if (closeAfter) { releaseCamera(); dialog.dismiss(); return@runOnUiThread }
-                                        scanCount += 1; statusTv.text = "Leídos: $scanCount · Último: $text"
+                                        scanCount += 1
+                                        statusTv.text = "Leídos: $scanCount · Último: $text"
                                     }
                                 }
                             }
-                        } finally { isDecoding.set(false); try { cam.addCallbackBuffer(data) } catch (_: Exception) { } }
+                        } finally {
+                            isDecoding.set(false)
+                            try { cam.addCallbackBuffer(data) } catch (_: Exception) { }
+                        }
                     }
                 }
-                val sz = c.parameters.previewSize
-                val bytes = (sz.width * sz.height * ImageFormat.getBitsPerPixel(params.previewFormat)) / 8 + 4096
-                c.addCallbackBuffer(ByteArray(bytes)); c.addCallbackBuffer(ByteArray(bytes))
-                c.startPreview(); camera = c
-            } catch (_: Exception) { msg("No se pudo iniciar la cámara") }
+                val bytes = (chosen.width * chosen.height * ImageFormat.getBitsPerPixel(ImageFormat.NV21)) / 8 + 4096
+                c.addCallbackBuffer(ByteArray(bytes))
+                c.addCallbackBuffer(ByteArray(bytes))
+                c.startPreview()
+                camera = c
+            } catch (_: Exception) {
+                msg("No se pudo iniciar la cámara")
+            }
         }
+
+        btnTorch.setOnClickListener {
+            val c = camera ?: return@setOnClickListener
+            try {
+                val p = c.parameters
+                val modes = p.supportedFlashModes ?: return@setOnClickListener
+                if (!torchOn && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) {
+                    p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_TORCH
+                    c.parameters = p
+                    torchOn = true
+                    btnTorch.text = "Linterna: ON"
+                } else {
+                    p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
+                    c.parameters = p
+                    torchOn = false
+                    btnTorch.text = "Linterna: OFF"
+                }
+            } catch (_: Exception) {
+                msg("Linterna no disponible en esta cámara")
+            }
+        }
+
+        btnRotate.setOnClickListener {
+            val numCams = android.hardware.Camera.getNumberOfCameras()
+            if (numCams < 2) {
+                msg("Solo hay una cámara disponible")
+                return@setOnClickListener
+            }
+            cameraId = if (cameraId == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) {
+                android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+            } else {
+                android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+            }
+            startCameraPreview(surfaceView.holder)
+        }
+
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) { startCameraPreview(holder) }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                frameW = width
+                frameH = height
+                applyAspectTransform()
+            }
             override fun surfaceDestroyed(holder: SurfaceHolder) { releaseCamera() }
         })
+
         btnCloseScan.setOnClickListener { releaseCamera(); scanPurpose = ""; renderApp(); dialog.dismiss() }
         dialog.setOnDismissListener { releaseCamera() }
         dialog.show()
