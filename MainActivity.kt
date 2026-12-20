@@ -270,46 +270,4 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         } finally { d.endTransaction() }
     }
 
-    fun saveSale(seller: String, cedula: String?, customer: String?, email: String?, cart: List<CartLine>, method: String, received: Double, change: Double): Receipt {
-        val d = writableDatabase; d.beginTransaction()
-        try {
-            if (method == "CREDITO") require(!cedula.isNullOrBlank() && !customer.isNullOrBlank())
-            for (line in cart) {
-                val stock = d.rawQuery("SELECT stock FROM products WHERE id=?", arrayOf(line.id.toString())).use { if (it.moveToFirst()) it.getDouble(0) else -1.0 }
-                require(stock >= line.qty) { "Existencia insuficiente: ${line.name}" }
-            }
-            val isAffiliate = customer != null
-            val linesApplied = cart.map { if (isAffiliate) it else it.copy(discount = 0.0) }
-            val total = linesApplied.sumOf { it.total }
-            val savings = if (isAffiliate) linesApplied.sumOf { it.discountAmount } else 0.0
-            val ts = System.currentTimeMillis()
-            val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
-            val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
-            val countToday = d.rawQuery("SELECT COUNT(*) FROM sales WHERE date LIKE ?", arrayOf("$dayStr%")).use { it.moveToFirst(); it.getInt(0) } + 1
-            val number = "JMA-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ts))}-${countToday.toString().padStart(4, '0')}"
-            val id = d.insertOrThrow("sales", null, ContentValues().apply {
-                put("number", number); put("seller", seller); put("customer", customer); put("email", email)
-                put("total", total); put("method", method); put("received", received); put("change", change); put("date", dateStr)
-            })
-            linesApplied.forEach { line ->
-                d.insertOrThrow("sale_items", null, ContentValues().apply {
-                    put("sale_id", id); put("product_id", line.id); put("name", line.name); put("qty", line.qty)
-                    put("price", line.price); put("tax", line.tax); put("discount", line.discount); put("line_total", line.total)
-                })
-                d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
-                if (method == "CREDITO" && cedula != null && customer != null) {
-                    d.insertOrThrow("credit_items", null, ContentValues().apply {
-                        put("cedula", cedula); put("customer_name", customer); put("product_id", line.id); put("product_name", line.name)
-                        put("qty", line.qty); put("unit_price", line.price); put("tax", line.tax); put("discount", line.discount)
-                        put("total", line.total); put("paid", 0.0); put("date", dateStr); put("status", "PENDIENTE")
-                    })
-                }
-            }
-            val pending = if (cedula != null) customerDebt(cedula) else 0.0
-            d.setTransactionSuccessful()
-            return Receipt(id, number, seller, customer ?: "Consumidor final", email ?: "", isAffiliate, method, total, savings, received, change, pending, dateStr, linesApplied)
-        } finally { d.endTransaction() }
-    }
-
-    fun todayStats(): Pair<Int, Double> {
-        val today = SimpleDateFormat("yyyy-MM-dd
+    fun saveSale(seller: String, cedula: String?, customer: String?, email: String
