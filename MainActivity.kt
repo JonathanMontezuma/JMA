@@ -58,9 +58,22 @@ data class CartLine(
     val qty: Double,
     val price: Double,
     val tax: Double,
-    val discount: Double
+    val discount: Double,
+    val promoBuy: Int = 0,
+    val promoPay: Int = 0
 ) {
-    val gross get() = qty * price
+    val paidQty: Double
+        get() {
+            val qInt = qty.toInt()
+            val isExactUnits = kotlin.math.abs(qty - qInt.toDouble()) < 0.0001 && qInt > 0
+            if (isExactUnits && promoBuy > 1 && promoPay in 1 until promoBuy) {
+                val groups = qInt / promoBuy
+                val rem = qInt % promoBuy
+                return (groups * promoPay + rem).toDouble()
+            }
+            return qty
+        }
+    val gross get() = paidQty * price
     val discountAmount get() = gross * (discount / 100.0)
     val subtotal get() = gross - discountAmount
     val taxAmount get() = subtotal * (tax / 100.0)
@@ -84,10 +97,10 @@ data class Receipt(
     val lines: List<CartLine>
 )
 
-class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
+class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 8) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)")
-        d.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL, stock REAL NOT NULL, weight REAL DEFAULT 0, barcode TEXT UNIQUE, tax REAL DEFAULT 0, discount REAL DEFAULT 0, active INTEGER DEFAULT 1)")
+        d.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL NOT NULL, stock REAL NOT NULL, weight REAL DEFAULT 0, barcode TEXT UNIQUE, tax REAL DEFAULT 0, discount REAL DEFAULT 0, promo_buy INTEGER NOT NULL DEFAULT 0, promo_pay INTEGER NOT NULL DEFAULT 0, active INTEGER DEFAULT 1)")
         d.execSQL("CREATE TABLE customers(id INTEGER PRIMARY KEY, cedula TEXT UNIQUE NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL)")
         d.execSQL("CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT UNIQUE NOT NULL, seller TEXT NOT NULL, customer TEXT, email TEXT, total REAL NOT NULL, method TEXT NOT NULL, received REAL NOT NULL, change REAL NOT NULL, date TEXT NOT NULL, status TEXT DEFAULT 'OK')")
         d.execSQL("CREATE TABLE sale_items(id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL, product_id INTEGER, name TEXT NOT NULL, qty REAL NOT NULL, price REAL NOT NULL, tax REAL NOT NULL, discount REAL NOT NULL, line_total REAL NOT NULL)")
@@ -114,6 +127,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         if (old < 5) d.execSQL("CREATE TABLE IF NOT EXISTS sale_events(id INTEGER PRIMARY KEY AUTOINCREMENT, sale_id INTEGER NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, date TEXT NOT NULL)")
         if (old < 6) d.execSQL("CREATE TABLE IF NOT EXISTS cash_closings(id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, date TEXT NOT NULL, expected REAL NOT NULL, counted REAL NOT NULL, difference REAL NOT NULL, note TEXT NOT NULL)")
         if (old < 7) d.execSQL("CREATE TABLE IF NOT EXISTS credit_items(id INTEGER PRIMARY KEY AUTOINCREMENT, cedula TEXT NOT NULL, customer_name TEXT NOT NULL, product_id INTEGER, product_name TEXT NOT NULL, qty REAL NOT NULL, unit_price REAL NOT NULL, tax REAL NOT NULL, discount REAL NOT NULL, total REAL NOT NULL, paid REAL NOT NULL DEFAULT 0, date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDIENTE')")
+        if (old < 8) {
+            d.execSQL("ALTER TABLE products ADD COLUMN promo_buy INTEGER NOT NULL DEFAULT 0")
+            d.execSQL("ALTER TABLE products ADD COLUMN promo_pay INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun hash(password: String, salt: ByteArray): String {
@@ -205,35 +222,59 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         if (!it.moveToFirst()) false else role(it.getString(0), p) == "ADMIN"
     }
 
-    fun addProduct(n: String, p: Double, s: Double, w: Double, b: String, t: Double, x: Double) {
-        require(n.isNotBlank() && p >= 0 && s >= 0 && w >= 0 && t in 0.0..100.0 && x in 0.0..50.0)
+    private fun validateTaxAndPromo(tax: Double, discount: Double, promoBuy: Int, promoPay: Int) {
+        require(tax in listOf(0.0, 7.0, 10.0, 15.0)) { "ITBMS solo permitido: 0, 7, 10 o 15%" }
+        require(discount in 0.0..50.0) { "Descuento afiliado: 0 a 50%" }
+        if (promoBuy != 0 || promoPay != 0) {
+            require(promoBuy > 1 && promoPay in 1 until promoBuy) { "Promoción inválida (ej. 3x2: lleva 3, paga 2)" }
+        }
+    }
+
+    fun addProduct(n: String, p: Double, s: Double, w: Double, b: String, t: Double, x: Double, promoBuy: Int = 0, promoPay: Int = 0) {
+        require(n.isNotBlank() && p >= 0 && s >= 0 && w >= 0)
+        validateTaxAndPromo(t, x, promoBuy, promoPay)
         writableDatabase.insertOrThrow("products", null, ContentValues().apply {
             put("name", n.trim()); put("price", p); put("stock", s); put("weight", w)
             if (b.isBlank()) putNull("barcode") else put("barcode", b.trim())
-            put("tax", t); put("discount", x)
+            put("tax", t); put("discount", x); put("promo_buy", promoBuy); put("promo_pay", promoPay)
         })
     }
 
-    fun updateProduct(id: Long, name: String, price: Double, stock: Double, weight: Double, barcode: String, tax: Double, discount: Double) {
-        require(name.isNotBlank() && price >= 0 && stock >= 0 && weight >= 0 && tax in 0.0..100.0 && discount in 0.0..50.0)
+    fun updateProduct(id: Long, name: String, price: Double, stock: Double, weight: Double, barcode: String, tax: Double, discount: Double, promoBuy: Int = 0, promoPay: Int = 0) {
+        require(name.isNotBlank() && price >= 0 && stock >= 0 && weight >= 0)
+        validateTaxAndPromo(tax, discount, promoBuy, promoPay)
         writableDatabase.update("products", ContentValues().apply {
             put("name", name.trim()); put("price", price); put("stock", stock); put("weight", weight)
             if (barcode.isBlank()) putNull("barcode") else put("barcode", barcode.trim())
-            put("tax", tax); put("discount", discount)
+            put("tax", tax); put("discount", discount); put("promo_buy", promoBuy); put("promo_pay", promoPay)
         }, "id=?", arrayOf(id.toString()))
     }
 
     fun deleteProduct(id: Long) { writableDatabase.execSQL("UPDATE products SET active=0 WHERE id=?", arrayOf(id)) }
 
     fun products(): List<Array<String>> = readableDatabase.rawQuery(
-        "SELECT id,name,price,stock,barcode,tax,discount,weight FROM products WHERE active=1 ORDER BY name", null
-    ).use { c -> buildList { while (c.moveToNext()) add(Array(8) { i -> c.getString(i) ?: "" }) } }
+        "SELECT id,name,price,stock,barcode,tax,discount,weight,promo_buy,promo_pay FROM products WHERE active=1 ORDER BY name", null
+    ).use { c -> buildList { while (c.moveToNext()) add(Array(10) { i -> c.getString(i) ?: "" }) } }
 
     fun product(id: Long, applyAffiliateDiscount: Boolean): CartLine? = readableDatabase.rawQuery(
-        "SELECT id,name,price,tax,discount FROM products WHERE id=? AND active=1", arrayOf(id.toString())
+        "SELECT id,name,price,tax,discount,promo_buy,promo_pay FROM products WHERE id=? AND active=1", arrayOf(id.toString())
     ).use {
         if (!it.moveToFirst()) null
-        else CartLine(it.getLong(0), it.getString(1), 1.0, it.getDouble(2), it.getDouble(3), if (applyAffiliateDiscount) it.getDouble(4) else 0.0)
+        else {
+            val pb = it.getInt(5)
+            val pp = it.getInt(6)
+            val hasPromo = applyAffiliateDiscount && pb > 1 && pp in 1 until pb
+            CartLine(
+                id = it.getLong(0),
+                name = it.getString(1),
+                qty = 1.0,
+                price = it.getDouble(2),
+                tax = it.getDouble(3),
+                discount = if (applyAffiliateDiscount) it.getDouble(4) else 0.0,
+                promoBuy = if (hasPromo) pb else 0,
+                promoPay = if (hasPromo) pp else 0
+            )
+        }
     }
 
     fun findProduct(q: String): Long? {
@@ -295,13 +336,30 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
         "SELECT id,product_name,qty,total,paid,date FROM credit_items WHERE cedula=? AND status='PENDIENTE' ORDER BY id ASC", arrayOf(cedula)
     ).use { c -> buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1), c.getDouble(2).toString(), c.getDouble(3).toString(), c.getDouble(4).toString(), c.getString(5))) } }
 
-    fun payCreditAmount(cedula: String, customerName: String, email: String, actor: String, amountToPay: Double, method: String): Receipt {
+    fun payCreditAmount(
+        cedula: String,
+        customerName: String,
+        email: String,
+        actor: String,
+        amountToPay: Double,
+        cashReceived: Double,
+        method: String
+    ): Receipt {
         val d = writableDatabase; d.beginTransaction()
         try {
             val totalDebt = customerDebt(cedula)
             require(totalDebt > 0.0) { "El cliente no tiene adeudo pendiente" }
             require(amountToPay > 0.0) { "Ingrese un monto mayor a 0" }
             require(amountToPay <= totalDebt + 0.009) { "El monto supera el adeudo (${money(totalDebt)})" }
+
+            val isCash = method.uppercase(Locale.US) == "EFECTIVO"
+            val effectiveReceived = if (isCash) {
+                require(cashReceived >= amountToPay - 0.009) { "Efectivo insuficiente (${money(amountToPay)})" }
+                cashReceived
+            } else {
+                amountToPay
+            }
+            val changeDue = if (isCash) (effectiveReceived - amountToPay).coerceAtLeast(0.0) else 0.0
 
             val payAll = kotlin.math.abs(amountToPay - totalDebt) <= 0.01 || amountToPay >= totalDebt
             var remainingToApply = if (payAll) totalDebt else amountToPay
@@ -339,14 +397,39 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
             val id = d.insertOrThrow("sales", null, ContentValues().apply {
                 put("number", number); put("seller", actor); put("customer", customerName); put("email", email)
                 put("total", appliedTotal); put("method", if (payAll) "CANCELACION_$method" else "ABONO_$method")
-                put("received", appliedTotal); put("change", 0.0); put("date", now); put("status", "OK")
+                put("received", effectiveReceived); put("change", changeDue); put("date", now); put("status", "OK")
             })
             d.setTransactionSuccessful()
-            return Receipt(id, number, actor, customerName, email, email.isNotBlank(), if (payAll) "CANCELACIÓN $method" else "ABONO $method", appliedTotal, 0.0, appliedTotal, 0.0, pendingAfter, now, lines)
+            return Receipt(
+                id = id,
+                number = number,
+                seller = actor,
+                customer = customerName,
+                email = email,
+                isAffiliate = email.isNotBlank(),
+                method = if (payAll) "CANCELACIÓN $method" else "ABONO $method",
+                total = appliedTotal,
+                savings = 0.0,
+                received = effectiveReceived,
+                change = changeDue,
+                pendingBalance = pendingAfter,
+                date = now,
+                lines = lines
+            )
         } finally { d.endTransaction() }
     }
 
-    fun saveSale(seller: String, cedula: String?, customer: String?, email: String?, cart: List<CartLine>, method: String, received: Double, change: Double): Receipt {
+    fun saveSale(
+        seller: String,
+        cedula: String?,
+        customer: String?,
+        email: String?,
+        cart: List<CartLine>,
+        method: String,
+        received: Double,
+        change: Double,
+        creditInitialPayment: Double = 0.0
+    ): Receipt {
         val d = writableDatabase; d.beginTransaction()
         try {
             if (method == "CREDITO") require(!cedula.isNullOrBlank() && !customer.isNullOrBlank())
@@ -355,18 +438,36 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
                 require(stock >= line.qty) { "Existencia insuficiente: ${line.name}" }
             }
             val isAffiliate = customer != null
-            val linesApplied = cart.map { if (isAffiliate) it else it.copy(discount = 0.0) }
+            val linesApplied = cart.map { line ->
+                val disc = if (isAffiliate) line.discount else 0.0
+                val pBuy = if (isAffiliate) line.promoBuy else 0
+                val pPay = if (isAffiliate) line.promoPay else 0
+                line.copy(discount = disc, promoBuy = pBuy, promoPay = pPay)
+            }
             val total = linesApplied.sumOf { it.total }
-            val savings = if (isAffiliate) linesApplied.sumOf { it.discountAmount } else 0.0
+            val savings = if (isAffiliate) linesApplied.sumOf { line ->
+                val fullGross = line.qty * line.price
+                val promoDisc = (fullGross - line.gross).coerceAtLeast(0.0)
+                promoDisc + line.discountAmount
+            } else 0.0
+
             val ts = System.currentTimeMillis()
             val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
             val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
             val countToday = d.rawQuery("SELECT COUNT(*) FROM sales WHERE date LIKE ?", arrayOf("$dayStr%")).use { it.moveToFirst(); it.getInt(0) } + 1
             val number = "JMA-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ts))}-${countToday.toString().padStart(4, '0')}"
+
+            val clampedInitialPay = if (method == "CREDITO") creditInitialPayment.coerceIn(0.0, total) else 0.0
+            val recordedTotal = if (method == "CREDITO") clampedInitialPay else total
+            val recordedReceived = if (method == "CREDITO") received else received
+            val recordedChange = if (method == "CREDITO") change else change
+
             val id = d.insertOrThrow("sales", null, ContentValues().apply {
                 put("number", number); put("seller", seller); put("customer", customer); put("email", email)
-                put("total", total); put("method", method); put("received", received); put("change", change); put("date", dateStr)
+                put("total", recordedTotal); put("method", method); put("received", recordedReceived); put("change", recordedChange); put("date", dateStr)
             })
+
+            var remainingInitialPay = clampedInitialPay
             linesApplied.forEach { line ->
                 d.insertOrThrow("sale_items", null, ContentValues().apply {
                     put("sale_id", id); put("product_id", line.id); put("name", line.name); put("qty", line.qty)
@@ -374,16 +475,34 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
                 })
                 d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
                 if (method == "CREDITO" && cedula != null && customer != null) {
+                    val paidForItem = minOf(line.total, remainingInitialPay)
+                    remainingInitialPay = (remainingInitialPay - paidForItem).coerceAtLeast(0.0)
+                    val statusItem = if (line.total - paidForItem <= 0.01) "PAGADO" else "PENDIENTE"
                     d.insertOrThrow("credit_items", null, ContentValues().apply {
                         put("cedula", cedula); put("customer_name", customer); put("product_id", line.id); put("product_name", line.name)
                         put("qty", line.qty); put("unit_price", line.price); put("tax", line.tax); put("discount", line.discount)
-                        put("total", line.total); put("paid", 0.0); put("date", dateStr); put("status", "PENDIENTE")
+                        put("total", line.total); put("paid", paidForItem); put("date", dateStr); put("status", statusItem)
                     })
                 }
             }
             val pending = if (cedula != null) customerDebt(cedula) else 0.0
             d.setTransactionSuccessful()
-            return Receipt(id, number, seller, customer ?: "Consumidor final", email ?: "", isAffiliate, method, total, savings, received, change, pending, dateStr, linesApplied)
+            return Receipt(
+                id = id,
+                number = number,
+                seller = seller,
+                customer = customer ?: "Consumidor final",
+                email = email ?: "",
+                isAffiliate = isAffiliate,
+                method = if (method == "CREDITO" && clampedInitialPay > 0.0) "CREDITO (ABONO ${money(clampedInitialPay)})" else method,
+                total = total,
+                savings = savings,
+                received = recordedReceived,
+                change = recordedChange,
+                pendingBalance = pending,
+                date = dateStr,
+                lines = linesApplied
+            )
         } finally { d.endTransaction() }
     }
 
@@ -755,9 +874,11 @@ class MainActivity : Activity() {
         fun fillProducts(filter: String) {
             listBox.removeAllViews()
             db.products().filter { filter.isBlank() || it[1].contains(filter, true) || it[4].contains(filter, true) }.forEach { p ->
+                val pb = p[8].toIntOrNull() ?: 0; val pp = p[9].toIntOrNull() ?: 0
+                val promoTxt = if (pb > 1 && pp in 1 until pb) " · Promo afiliado ${pb}x${pp}" else ""
                 val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10f), 0, dp(10f)) }
                 item.addView(TextView(this).apply { text = p[1]; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
-                item.addView(TextView(this).apply { text = "${money(p[2].toDouble())} · Stock ${p[3]}"; textSize = 12f; setTextColor(muted) })
+                item.addView(TextView(this).apply { text = "${money(p[2].toDouble())} · Stock ${p[3]}$promoTxt"; textSize = 12f; setTextColor(muted) })
                 item.addView(Button(this).apply {
                     text = "Agregar"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 8f)
                     layoutParams = LinearLayout.LayoutParams(-1, dp(36f)).apply { topMargin = dp(4f) }
@@ -795,12 +916,19 @@ class MainActivity : Activity() {
 
         if (cart.isEmpty()) right.addView(TextView(this).apply { text = "Caja vacía"; setTextColor(muted); setPadding(0, dp(10f), 0, dp(10f)) })
 
+        val isAffiliate = selectedCustomer != null
         cart.forEachIndexed { idx, line ->
+            val effectiveLine = line.copy(
+                discount = if (isAffiliate) line.discount else 0.0,
+                promoBuy = if (isAffiliate) line.promoBuy else 0,
+                promoPay = if (isAffiliate) line.promoPay else 0
+            )
             val itemRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
             val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) } }
             infoCol.addView(TextView(this).apply { text = line.name; textSize = 13f; setTextColor(ink); setTypeface(null, Typeface.BOLD); maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             val qtyStr = if (line.qty % 1.0 == 0.0) line.qty.toInt().toString() else String.format(Locale.US, "%.2f", line.qty)
-            infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr"; textSize = 12f; setTextColor(muted) })
+            val promoNote = if (isAffiliate && line.promoBuy > 1 && line.promoPay in 1 until line.promoBuy && line.paidQty < line.qty) " (Promo ${line.promoBuy}x${line.promoPay})" else ""
+            infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr$promoNote = ${money(effectiveLine.total)}"; textSize = 12f; setTextColor(muted) })
             itemRow.addView(infoCol)
 
             fun miniBtn(label: String, bg: Int, fg: Int, marginEnd: Float, onClick: () -> Unit) = Button(this).apply {
@@ -822,21 +950,45 @@ class MainActivity : Activity() {
             right.addView(itemRow)
         }
 
-        val sub = cart.sumOf { it.subtotal }; val tax = cart.sumOf { it.taxAmount }; val tot = cart.sumOf { it.total }
+        val appliedCart = cart.map { line ->
+            line.copy(
+                discount = if (isAffiliate) line.discount else 0.0,
+                promoBuy = if (isAffiliate) line.promoBuy else 0,
+                promoPay = if (isAffiliate) line.promoPay else 0
+            )
+        }
+        val sub = appliedCart.sumOf { it.subtotal }; val tax = appliedCart.sumOf { it.taxAmount }; val tot = appliedCart.sumOf { it.total }
         right.addView(TextView(this).apply { text = "Subtotal: ${money(sub)}\nITBMS: ${money(tax)}"; setTextColor(ink); setPadding(0, dp(8f), 0, dp(4f)) })
         right.addView(TextView(this).apply { text = "Total: ${money(tot)}"; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
 
         val methods = arrayOf("EFECTIVO", "YAPPY", "CREDITO"); var methodIdx = 0
-        val methodBtn = Button(this).apply { text = "Método: ${methods[0]}"; isAllCaps = false; setOnClickListener { methodIdx = (methodIdx + 1) % methods.size; text = "Método: ${methods[methodIdx]}" } }
+        val creditPaymentInp = EditText(this).apply {
+            hint = "Abono inicial en crédito (opcional)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f)
+            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) }
+            visibility = View.GONE
+        }
+        val methodBtn = Button(this).apply {
+            text = "Método: ${methods[0]}"; isAllCaps = false
+            setOnClickListener {
+                methodIdx = (methodIdx + 1) % methods.size
+                text = "Método: ${methods[methodIdx]}"
+                creditPaymentInp.visibility = if (methods[methodIdx] == "CREDITO") View.VISIBLE else View.GONE
+            }
+        }
         right.addView(methodBtn)
+        right.addView(creditPaymentInp)
 
-        val got = EditText(this).apply { hint = "Recibido"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(8f), dp(8f), dp(8f)) }
+        val got = EditText(this).apply { hint = "Recibido"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(8f), dp(8f), dp(8f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
         val changeTv = TextView(this).apply { text = "Cambio: ${money(0.0)}"; setTextColor(muted); setPadding(0, dp(6f), 0, dp(8f)) }
         got.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val v = s.toString().toDoubleOrNull() ?: 0.0
-                changeTv.text = "Cambio: ${money((v - tot).coerceAtLeast(0.0))}"
+                val v = s.toString().replace(',', '.').toDoubleOrNull() ?: 0.0
+                val target = if (methods[methodIdx] == "CREDITO") (creditPaymentInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else tot
+                changeTv.text = "Cambio: ${money((v - target).coerceAtLeast(0.0))}"
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -848,10 +1000,29 @@ class MainActivity : Activity() {
                 if (cart.isEmpty()) { msg("Caja vacía"); return@setOnClickListener }
                 val m = methods[methodIdx]
                 if (m == "CREDITO" && selectedCustomer == null) { msg("Crédito denegado: seleccione un cliente afiliado"); return@setOnClickListener }
-                val rec = if (m == "EFECTIVO") (got.text.toString().toDoubleOrNull() ?: -1.0) else tot
+                val initPay = if (m == "CREDITO") (creditPaymentInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
+                if (m == "CREDITO" && (initPay < 0.0 || initPay > tot + 0.009)) { msg("Abono de crédito inválido"); return@setOnClickListener }
+                val targetCash = if (m == "CREDITO") initPay else tot
+                val rawGot = got.text.toString().replace(',', '.').toDoubleOrNull()
+                val rec = when {
+                    m == "EFECTIVO" -> rawGot ?: -1.0
+                    m == "CREDITO" && initPay > 0.0 -> rawGot ?: initPay
+                    else -> targetCash
+                }
                 if (m == "EFECTIVO" && rec < tot) { msg("Monto insuficiente"); return@setOnClickListener }
+                if (m == "CREDITO" && initPay > 0.0 && rec < initPay) { msg("Efectivo menor al abono"); return@setOnClickListener }
                 try {
-                    val r = db.saveSale(sellerDisplay(), selectedCedula, selectedCustomer?.get(0), selectedCustomer?.get(1), cart.toList(), m, rec, (rec - tot).coerceAtLeast(0.0))
+                    val r = db.saveSale(
+                        seller = sellerDisplay(),
+                        cedula = selectedCedula,
+                        customer = selectedCustomer?.get(0),
+                        email = selectedCustomer?.get(1),
+                        cart = appliedCart,
+                        method = m,
+                        received = rec,
+                        change = (rec - targetCash).coerceAtLeast(0.0),
+                        creditInitialPayment = initPay
+                    )
                     cart.clear(); renderApp(); showReceiptDialog(r)
                 } catch (e: Exception) { msg(e.message ?: "Error al cobrar") }
             }
@@ -873,8 +1044,10 @@ class MainActivity : Activity() {
         fun fill(filter: String) {
             table.removeAllViews()
             db.products().filter { filter.isBlank() || it[1].contains(filter, true) || it[4].contains(filter, true) }.forEach { p ->
+                val pb = p[8].toIntOrNull() ?: 0; val pp = p[9].toIntOrNull() ?: 0
+                val promoTxt = if (pb > 1 && pp in 1 until pb) " · Promo ${pb}x${pp}" else ""
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
-                row.addView(TextView(this).apply { text = "${p[1]}\n${p[4]} · Peso ${p[7]} · Desc ${p[6]}%"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+                row.addView(TextView(this).apply { text = "${p[1]}\n${p[4]} · Peso ${p[7]} · ITBMS ${p[5]}% · Desc ${p[6]}%$promoTxt"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
                 row.addView(TextView(this).apply { text = "${money(p[2].toDouble())}\nStock ${p[3]}"; textSize = 12f; setTextColor(muted); setPadding(dp(6f), 0, dp(6f), 0) })
                 row.addView(Button(this).apply { text = "Editar"; isAllCaps = false; setOnClickListener { adminGate { showProductDialog(p) } } })
                 row.addView(Button(this).apply { text = "Eliminar"; isAllCaps = false; setTextColor(redPure); setOnClickListener { adminGate { db.deleteProduct(p[0].toLong()); renderApp() } } })
@@ -903,7 +1076,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f); bottomMargin = dp(4f) }
         }
         val barcode = EditText(this).apply {
-            hint = "Código de barras"
+            hint = "Código de barras (opcional)"
             setText(existing?.get(4) ?: "")
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) }
         }
@@ -922,10 +1095,30 @@ class MainActivity : Activity() {
         barcodeRow.addView(btnScanBarcode)
         productBarcodeField = barcode
 
-        val tax = EditText(this).apply { hint = "ITBMS (%) opcional"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(5) ?: "0") }
+        val taxOptions = arrayOf("0", "7", "10", "15")
+        val taxSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, taxOptions) }
+        val currentTax = existing?.get(5)?.toDoubleOrNull()?.toInt()?.toString() ?: "0"
+        taxSpinner.setSelection(taxOptions.indexOf(currentTax).coerceAtLeast(0))
+
         val disc = EditText(this).apply { hint = "Descuento afiliado (0-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(6) ?: "0") }
         val clearDiscBtn = Button(this).apply { text = "Quitar descuento afiliado"; isAllCaps = false; setOnClickListener { disc.setText("0") } }
-        listOf<View>(name, price, stock, weight, barcodeRow, tax, disc, clearDiscBtn).forEach { box.addView(it) }
+
+        val promoLabel = TextView(this).apply { text = "Promoción afiliado (opcional, ej. 3x2)"; textSize = 13f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(8f), 0, dp(2f)) }
+        val promoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val promoBuyInp = EditText(this).apply {
+            hint = "Lleva (ej. 3)"; inputType = InputType.TYPE_CLASS_NUMBER
+            setText(existing?.getOrNull(8)?.takeIf { it != "0" } ?: "")
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
+        }
+        val promoPayInp = EditText(this).apply {
+            hint = "Paga (ej. 2)"; inputType = InputType.TYPE_CLASS_NUMBER
+            setText(existing?.getOrNull(9)?.takeIf { it != "0" } ?: "")
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        promoRow.addView(promoBuyInp); promoRow.addView(promoPayInp)
+        val clearPromoBtn = Button(this).apply { text = "Quitar promoción"; isAllCaps = false; setOnClickListener { promoBuyInp.setText(""); promoPayInp.setText("") } }
+
+        listOf<View>(name, price, stock, weight, barcodeRow, taxSpinner, disc, clearDiscBtn, promoLabel, promoRow, clearPromoBtn).forEach { box.addView(it) }
 
         val dlg = AlertDialog.Builder(this)
             .setTitle(if (existing == null) "Agregar producto" else "Editar producto")
@@ -934,10 +1127,14 @@ class MainActivity : Activity() {
             .setPositiveButton("Guardar") { _, _ ->
                 try {
                     val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
-                    if (existing == null) db.addProduct(name.text.toString(), price.text.toString().toDouble(), stock.text.toString().toDouble(), wVal, barcode.text.toString(), tax.text.toString().ifBlank { "0" }.toDouble(), disc.text.toString().ifBlank { "0" }.toDouble())
-                    else db.updateProduct(existing[0].toLong(), name.text.toString(), price.text.toString().toDouble(), stock.text.toString().toDouble(), wVal, barcode.text.toString(), tax.text.toString().ifBlank { "0" }.toDouble(), disc.text.toString().ifBlank { "0" }.toDouble())
+                    val taxVal = taxOptions[taxSpinner.selectedItemPosition].toDouble()
+                    val discVal = disc.text.toString().replace(',', '.').ifBlank { "0" }.toDouble()
+                    val pBuy = promoBuyInp.text.toString().trim().toIntOrNull() ?: 0
+                    val pPay = promoPayInp.text.toString().trim().toIntOrNull() ?: 0
+                    if (existing == null) db.addProduct(name.text.toString(), price.text.toString().toDouble(), stock.text.toString().toDouble(), wVal, barcode.text.toString(), taxVal, discVal, pBuy, pPay)
+                    else db.updateProduct(existing[0].toLong(), name.text.toString(), price.text.toString().toDouble(), stock.text.toString().toDouble(), wVal, barcode.text.toString(), taxVal, discVal, pBuy, pPay)
                     msg("Guardado"); renderApp()
-                } catch (_: Exception) { msg("Revise los datos del producto") }
+                } catch (e: Exception) { msg(e.message ?: "Revise los datos del producto") }
             }
             .create()
         dlg.setOnDismissListener { productBarcodeField = null }
@@ -967,30 +1164,35 @@ class MainActivity : Activity() {
         val debt = db.customerDebt(cust[0])
         val items = db.pendingCreditItems(cust[0])
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(8f), dp(16f), dp(8f)) }
-        box.addView(TextView(this).apply { text = "Cédula: ${cust[0]}\nCorreo: ${cust[2]}\nAdeudo actual: ${fmtInvoiceMoney(debt)}"; setTextColor(ink); setPadding(0, 0, 0, dp(8f)) })
+        box.addView(TextView(this).apply { text = "Cédula: ${cust[0]}\nCorreo: ${cust[2]}\nAdeudo actual: ${money(debt)}"; setTextColor(ink); setPadding(0, 0, 0, dp(8f)) })
         items.forEach { it ->
             val rem = (it[3].toDouble() - it[4].toDouble()).coerceAtLeast(0.0)
-            box.addView(TextView(this).apply { text = "• ${it[1]} x${it[2]} — Pendiente: ${fmtInvoiceMoney(rem)}"; textSize = 12f; setTextColor(muted) })
+            box.addView(TextView(this).apply { text = "• ${it[1]} x${it[2]} — Pendiente: ${money(rem)}"; textSize = 12f; setTextColor(muted) })
         }
 
-        val amountInput = EditText(this).apply { hint = "Monto a pagar (ej. 5.00)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) } }
+        val amountInput = EditText(this).apply { hint = "Abono / monto a pagar (ej. 5.00)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) } }
+        val cashInput = EditText(this).apply { hint = "Efectivo recibido (ej. 20.00)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
         val methods = arrayOf("EFECTIVO", "YAPPY")
         val methodSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, methods) }
-        if (items.isNotEmpty() && debt > 0.0) { box.addView(amountInput); box.addView(methodSpinner) }
+        if (items.isNotEmpty() && debt > 0.0) { box.addView(amountInput); box.addView(cashInput); box.addView(methodSpinner) }
 
         val builder = AlertDialog.Builder(this).setTitle("Perfil · ${cust[1]}").setView(box).setNegativeButton("Cerrar", null)
         if (items.isNotEmpty() && debt > 0.0) {
             builder.setPositiveButton("Cobrar monto") { _, _ ->
-                val raw = amountInput.text.toString().replace(',', '.').toDoubleOrNull()
-                if (raw == null || raw <= 0.0) { msg("Ingrese un monto válido mayor a 0"); return@setPositiveButton }
+                val rawAmt = amountInput.text.toString().replace(',', '.').toDoubleOrNull()
+                if (rawAmt == null || rawAmt <= 0.0) { msg("Ingrese un monto válido mayor a 0"); return@setPositiveButton }
+                val method = methods[methodSpinner.selectedItemPosition]
+                val rawCash = cashInput.text.toString().replace(',', '.').toDoubleOrNull() ?: rawAmt
                 try {
-                    val receipt = db.payCreditAmount(cust[0], cust[1], cust[2], sellerDisplay(), raw, methods[methodSpinner.selectedItemPosition])
+                    val receipt = db.payCreditAmount(cust[0], cust[1], cust[2], sellerDisplay(), rawAmt, rawCash, method)
                     renderApp(); showReceiptDialog(receipt)
                 } catch (e: Exception) { msg(e.message ?: "No se pudo procesar el abono") }
             }
             builder.setNeutralButton("Pagar todo") { _, _ ->
+                val method = methods[methodSpinner.selectedItemPosition]
+                val rawCash = cashInput.text.toString().replace(',', '.').toDoubleOrNull() ?: debt
                 try {
-                    val receipt = db.payCreditAmount(cust[0], cust[1], cust[2], sellerDisplay(), debt, methods[methodSpinner.selectedItemPosition])
+                    val receipt = db.payCreditAmount(cust[0], cust[1], cust[2], sellerDisplay(), debt, rawCash, method)
                     renderApp(); showReceiptDialog(receipt)
                 } catch (e: Exception) { msg(e.message ?: "No se pudo cancelar la deuda") }
             }
@@ -1334,7 +1536,9 @@ class MainActivity : Activity() {
         val payText = buildList {
             add("Método: $methodLabel")
             if (r.method.contains("EFECTIVO")) { add("Recibido: ${money(r.received)}"); add("Cambio: ${money(r.change)}") }
-            if (r.pendingBalance > 0.0) add("Saldo pendiente: ${fmtInvoiceMoney(r.pendingBalance)}")
+            if (r.pendingBalance > 0.0 || r.method.contains("CANCELACIÓN") || r.method.contains("ABONO")) {
+                add("Saldo pendiente: ${money(r.pendingBalance)}")
+            }
         }.joinToString("\n")
         col.addView(TextView(this).apply { text = payText; textSize = 15f; setTextColor(ink); setPadding(0, 0, 0, dp(14f)) })
 
@@ -1447,12 +1651,14 @@ class MainActivity : Activity() {
         }
 
         y += 12f
-        canvas.drawText("Total general", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.total), colRightX, y, boldRight); y += 26f
+        canvas.drawText("Total general", marginX + 4f, y, boldLeft); canvas.drawText(money(r.total), colRightX, y, boldRight); y += 26f
         if (r.method.contains("EFECTIVO")) {
-            canvas.drawText("Efectivo recibido", centerX - 20f, y, boldRight); canvas.drawText(fmtInvoiceMoney(r.received), colRightX, y, boldRight); y += 22f
-            canvas.drawText("Monto del cambio", centerX - 20f, y, boldRight); canvas.drawText(fmtInvoiceMoney(r.change), colRightX, y, boldRight); y += 24f
+            canvas.drawText("Efectivo recibido", centerX - 20f, y, boldRight); canvas.drawText(money(r.received), colRightX, y, boldRight); y += 22f
+            canvas.drawText("Monto del cambio", centerX - 20f, y, boldRight); canvas.drawText(money(r.change), colRightX, y, boldRight); y += 24f
         }
-        if (r.pendingBalance > 0.0) { canvas.drawText("Saldo pendiente", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.pendingBalance), colRightX, y, boldRight); y += 24f }
+        if (r.pendingBalance > 0.0 || r.method.contains("CANCELACIÓN") || r.method.contains("ABONO")) {
+            canvas.drawText("Saldo pendiente", marginX + 4f, y, boldLeft); canvas.drawText(money(r.pendingBalance), colRightX, y, boldRight); y += 24f
+        }
         wrapLines(db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 20f }
 
         pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
