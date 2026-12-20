@@ -31,7 +31,7 @@ import java.util.*
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-private data class CartLine(
+data class CartLine(
     val id: Long,
     val name: String,
     val qty: Double,
@@ -46,7 +46,7 @@ private data class CartLine(
     val total get() = subtotal + taxAmount
 }
 
-private data class Receipt(
+data class Receipt(
     val id: Long,
     val number: String,
     val seller: String,
