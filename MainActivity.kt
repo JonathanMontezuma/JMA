@@ -892,13 +892,40 @@ class MainActivity : Activity() {
         val price = EditText(this).apply { hint = "Precio"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(2) ?: "") }
         val stock = EditText(this).apply { hint = "Cantidad existente"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(3) ?: "") }
         val weight = EditText(this).apply { hint = "Peso neto (texto libre)"; setText(existing?.get(7) ?: "") }
-        val barcode = EditText(this).apply { hint = "Código de barras"; setText(existing?.get(4) ?: "") }
+
+        val barcodeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f); bottomMargin = dp(4f) }
+        }
+        val barcode = EditText(this).apply {
+            hint = "Código de barras"
+            setText(existing?.get(4) ?: "")
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) }
+        }
+        val btnScanBarcode = Button(this).apply {
+            text = "Escanear"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundBg(redBright, 8f)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(42f))
+            setOnClickListener {
+                productBarcodeField = barcode
+                startBarcodeScan("PRODUCT_FORM")
+            }
+        }
+        barcodeRow.addView(barcode)
+        barcodeRow.addView(btnScanBarcode)
         productBarcodeField = barcode
+
         val tax = EditText(this).apply { hint = "ITBMS (%) opcional"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(5) ?: "0") }
         val disc = EditText(this).apply { hint = "Descuento afiliado (0-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(6) ?: "0") }
         val clearDiscBtn = Button(this).apply { text = "Quitar descuento afiliado"; isAllCaps = false; setOnClickListener { disc.setText("0") } }
-        listOf(name, price, stock, weight, barcode, tax, disc, clearDiscBtn).forEach { box.addView(it) }
-        AlertDialog.Builder(this).setTitle(if (existing == null) "Agregar producto" else "Editar producto").setView(box)
+        listOf<View>(name, price, stock, weight, barcodeRow, tax, disc, clearDiscBtn).forEach { box.addView(it) }
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Agregar producto" else "Editar producto")
+            .setView(box)
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Guardar") { _, _ ->
                 try {
@@ -907,7 +934,10 @@ class MainActivity : Activity() {
                     else db.updateProduct(existing[0].toLong(), name.text.toString(), price.text.toString().toDouble(), stock.text.toString().toDouble(), wVal, barcode.text.toString(), tax.text.toString().ifBlank { "0" }.toDouble(), disc.text.toString().ifBlank { "0" }.toDouble())
                     msg("Guardado"); renderApp()
                 } catch (_: Exception) { msg("Revise los datos del producto") }
-            }.show()
+            }
+            .create()
+        dlg.setOnDismissListener { productBarcodeField = null }
+        dlg.show()
     }
 
     private fun renderCustomersTab(body: LinearLayout) {
@@ -1494,12 +1524,18 @@ class MainActivity : Activity() {
 
         val darkBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.rgb(12, 13, 16), 16f); setPadding(dp(14f), dp(14f), dp(14f), dp(16f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         var torchOn = false; var useFront = false; var camera: android.hardware.Camera? = null
-        var isDecoding = false
+        @Volatile var isDecoding = false
+        @Volatile var dialogOpen = true
         var scanCount = 0
-        val recentCodes = HashMap<String, Long>()
+        var lastAcceptedAtMs = 0L
+        val consecutiveCooldownMs = 350L
 
         val statusTv = TextView(this).apply {
-            text = if (scanPurpose == "SALE") "Caja: ${cart.size} líneas · Listo para pasar productos" else "Apunta al código de barras"
+            text = when (scanPurpose) {
+                "SALE" -> "Caja: ${cart.size} líneas · Listo para pasar productos"
+                "PRODUCT_FORM" -> "Apunta al código para registrarlo automáticamente"
+                else -> "Apunta al código de barras"
+            }
             textSize = 13f; setTextColor(Color.rgb(180, 255, 200)); setPadding(0, 0, 0, dp(8f))
         }
         darkBox.addView(statusTv)
@@ -1521,7 +1557,11 @@ class MainActivity : Activity() {
         guide.addView(View(this).apply { setBackgroundColor(redBright); layoutParams = FrameLayout.LayoutParams(-1, dp(3f), Gravity.BOTTOM) })
         previewFrame.addView(guide); darkBox.addView(previewFrame)
 
-        darkBox.addView(TextView(this).apply { text = "Lectura continua activa. No se cierra al escanear."; textSize = 13f; setTextColor(Color.WHITE); setPadding(0, dp(12f), 0, dp(10f)) })
+        darkBox.addView(TextView(this).apply {
+            text = if (scanPurpose == "PRODUCT_FORM") "Se cerrará al detectar el código y lo llenará en el formulario."
+            else "Lectura continua activa. No se bloquea al escanear."
+            textSize = 13f; setTextColor(Color.WHITE); setPadding(0, dp(12f), 0, dp(10f))
+        })
 
         val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnCloseScan = Button(this).apply {
@@ -1549,8 +1589,10 @@ class MainActivity : Activity() {
         }
 
         fun releaseCamera() {
+            dialogOpen = false
             try {
                 setTorch(false)
+                camera?.setPreviewCallbackWithBuffer(null)
                 camera?.setPreviewCallback(null)
                 camera?.stopPreview()
                 camera?.release()
@@ -1564,24 +1606,27 @@ class MainActivity : Activity() {
             val left = ((w - cropW) / 2).coerceAtLeast(0)
             val top = ((h - cropH) / 2).coerceAtLeast(0)
             val srcDirect = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-            return try {
-                barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcDirect)))?.text?.trim()
-            } catch (_: Exception) {
-                val out = ByteArray(cropW * cropH)
-                for (x in 0 until cropW) {
-                    for (y in 0 until cropH) {
-                        out[x * cropH + (cropH - 1 - y)] = data[(top + y) * w + (left + x)]
+            synchronized(barcodeReader) {
+                return try {
+                    barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcDirect)))?.text?.trim()
+                } catch (_: Exception) {
+                    val out = ByteArray(cropW * cropH)
+                    for (x in 0 until cropW) {
+                        for (y in 0 until cropH) {
+                            out[x * cropH + (cropH - 1 - y)] = data[(top + y) * w + (left + x)]
+                        }
                     }
+                    val srcRot = PlanarYUVLuminanceSource(out, cropH, cropW, 0, 0, cropH, cropW, false)
+                    try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcRot)))?.text?.trim() } catch (_: Exception) { null }
+                } finally {
+                    barcodeReader.reset()
                 }
-                val srcRot = PlanarYUVLuminanceSource(out, cropH, cropW, 0, 0, cropH, cropW, false)
-                try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcRot)))?.text?.trim() } catch (_: Exception) { null }
-            } finally {
-                barcodeReader.reset()
             }
         }
 
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera()
+            dialogOpen = true
             isDecoding = false
             try {
                 val camId = if (useFront) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
@@ -1605,30 +1650,45 @@ class MainActivity : Activity() {
                     params.setPreviewSize(bestSize.width, bestSize.height)
                 }
                 c.parameters = params
+                val previewSize = c.parameters.previewSize
+                val frameBytes = ((previewSize.width * previewSize.height) * ImageFormat.getBitsPerPixel(params.previewFormat)) / 8 + 4096
+                c.addCallbackBuffer(ByteArray(frameBytes))
+                c.addCallbackBuffer(ByteArray(frameBytes))
                 c.setPreviewDisplay(holder)
-                c.setPreviewCallback { data, cam ->
-                    if (isDecoding) return@setPreviewCallback
-                    val size = cam.parameters.previewSize ?: return@setPreviewCallback
-                    val now = System.currentTimeMillis()
-                    if (now - lastScanTimeMs < 140L) return@setPreviewCallback
+                c.setPreviewCallbackWithBuffer { data, cam ->
+                    if (!dialogOpen || data == null) return@setPreviewCallbackWithBuffer
+                    if (isDecoding) {
+                        cam.addCallbackBuffer(data)
+                        return@setPreviewCallbackWithBuffer
+                    }
+                    val size = cam.parameters.previewSize
+                    if (size == null) {
+                        cam.addCallbackBuffer(data)
+                        return@setPreviewCallbackWithBuffer
+                    }
                     isDecoding = true
-                    val frameCopy = data.copyOf()
                     val w = size.width
                     val h = size.height
 
                     scanExecutor.execute {
                         try {
-                            val text = decodeYuvFast(frameCopy, w, h).orEmpty()
-                            if (text.isNotBlank()) {
+                            val text = decodeYuvFast(data, w, h).orEmpty()
+                            if (text.isNotBlank() && dialogOpen) {
                                 val tNow = System.currentTimeMillis()
-                                val prev = recentCodes[text] ?: 0L
-                                if (tNow - prev > 1000L) {
-                                    recentCodes[text] = tNow
+                                if (tNow - lastAcceptedAtMs >= consecutiveCooldownMs) {
+                                    lastAcceptedAtMs = tNow
                                     lastScannedCode = text
                                     lastScanTimeMs = tNow
                                     runOnUiThread {
+                                        if (!dialogOpen) return@runOnUiThread
+                                        val isForm = scanPurpose == "PRODUCT_FORM"
                                         val added = handleScannedCodeContinuous(text)
                                         if (added) {
+                                            if (isForm) {
+                                                releaseCamera()
+                                                dialog.dismiss()
+                                                return@runOnUiThread
+                                            }
                                             scanCount += 1
                                             val totalAmt = cart.sumOf { it.total }
                                             statusTv.text = "Leídos: $scanCount · Último: $text · Caja: ${money(totalAmt)}"
@@ -1638,6 +1698,9 @@ class MainActivity : Activity() {
                             }
                         } finally {
                             isDecoding = false
+                            if (dialogOpen) {
+                                try { cam.addCallbackBuffer(data) } catch (_: Exception) { }
+                            }
                         }
                     }
                 }
@@ -1658,7 +1721,13 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Buscar producto").setView(inp).setPositiveButton("OK") { _, _ ->
                 val code = inp.text.toString().trim()
                 if (code.isNotBlank()) {
+                    val isForm = scanPurpose == "PRODUCT_FORM"
                     if (handleScannedCodeContinuous(code)) {
+                        if (isForm) {
+                            releaseCamera()
+                            dialog.dismiss()
+                            return@setPositiveButton
+                        }
                         scanCount += 1
                         statusTv.text = "Leídos: $scanCount · Último: $code · Caja: ${money(cart.sumOf { it.total })}"
                     }
@@ -1683,6 +1752,13 @@ class MainActivity : Activity() {
         val clean = code.trim()
         if (clean.isEmpty()) return false
         return when (scanPurpose) {
+            "PRODUCT_FORM" -> {
+                playScanBeep()
+                productBarcodeField?.setText(clean)
+                msg("Código registrado: $clean")
+                scanPurpose = ""
+                true
+            }
             "PRODUCT" -> {
                 playScanBeep()
                 productBarcodeField?.setText(clean)
