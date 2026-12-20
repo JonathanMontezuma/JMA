@@ -40,6 +40,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import java.io.File
 import java.io.FileOutputStream
@@ -485,7 +486,8 @@ class MainActivity : Activity() {
                     BarcodeFormat.CODE_128,
                     BarcodeFormat.CODE_39,
                     BarcodeFormat.ITF
-                )
+                ),
+                DecodeHintType.TRY_HARDER to true
             )
         )
     }
@@ -1615,28 +1617,49 @@ class MainActivity : Activity() {
             } catch (_: Exception) { }
         }
 
-        fun decodeYuvFast(data: ByteArray, w: Int, h: Int): String? {
-            val cropW = (w * 0.9f).toInt().coerceAtLeast(1)
-            val cropH = (h * 0.45f).toInt().coerceAtLeast(1)
-            val left = ((w - cropW) / 2).coerceAtLeast(0)
-            val top = ((h - cropH) / 2).coerceAtLeast(0)
-            val srcDirect = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-            synchronized(barcodeReader) {
-                return try {
-                    barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcDirect)))?.text?.trim()
-                } catch (_: Exception) {
-                    val out = ByteArray(cropW * cropH)
-                    for (x in 0 until cropW) {
-                        for (y in 0 until cropH) {
-                            out[x * cropH + (cropH - 1 - y)] = data[(top + y) * w + (left + x)]
-                        }
-                    }
-                    val srcRot = PlanarYUVLuminanceSource(out, cropH, cropW, 0, 0, cropH, cropW, false)
-                    try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcRot)))?.text?.trim() } catch (_: Exception) { null }
-                } finally {
-                    barcodeReader.reset()
+        fun rotateYuv90CW(src: ByteArray, w: Int, h: Int): ByteArray {
+            val dst = ByteArray(w * h)
+            for (x in 0 until w) {
+                for (y in 0 until h) {
+                    dst[x * h + (h - 1 - y)] = src[y * w + x]
                 }
             }
+            return dst
+        }
+
+        fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? {
+            val rects = listOf(
+                intArrayOf((w * 0.05f).toInt(), (h * 0.15f).toInt(), (w * 0.90f).toInt(), (h * 0.70f).toInt()),
+                intArrayOf(0, 0, w, h)
+            )
+            for (r in rects) {
+                val left = r[0].coerceIn(0, (w - 1).coerceAtLeast(0))
+                val top = r[1].coerceIn(0, (h - 1).coerceAtLeast(0))
+                val rw = r[2].coerceAtMost(w - left)
+                val rh = r[3].coerceAtMost(h - top)
+                if (rw < 32 || rh < 24) continue
+
+                val source = PlanarYUVLuminanceSource(lum, w, h, left, top, rw, rh, false)
+                for (bin in listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))) {
+                    synchronized(barcodeReader) {
+                        try {
+                            val txt = barcodeReader.decodeWithState(BinaryBitmap(bin))?.text?.trim()
+                            if (!txt.isNullOrBlank()) return txt
+                        } catch (_: Exception) {
+                        } finally {
+                            barcodeReader.reset()
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        fun decodeYuvFast(data: ByteArray, w: Int, h: Int): String? {
+            if (data.size < w * h) return null
+            tryDecodeLuminance(data, w, h)?.let { return it }
+            val rot90 = rotateYuv90CW(data, w, h)
+            return tryDecodeLuminance(rot90, h, w)
         }
 
         fun startCameraPreview(holder: SurfaceHolder) {
@@ -1648,6 +1671,7 @@ class MainActivity : Activity() {
                 val c = android.hardware.Camera.open(camId)
                 c.setDisplayOrientation(90)
                 val params = c.parameters
+                params.previewFormat = ImageFormat.NV21
                 params.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
                 val focusModes = params.supportedFocusModes
                 when {
