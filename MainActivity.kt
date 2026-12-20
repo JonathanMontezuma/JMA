@@ -484,8 +484,7 @@ class MainActivity : Activity() {
                     BarcodeFormat.CODE_128,
                     BarcodeFormat.CODE_39,
                     BarcodeFormat.ITF
-                ),
-                DecodeHintType.TRY_HARDER to true
+                )
             )
         )
     }
@@ -1489,13 +1488,21 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(16f); rightMargin = dp(16f) }
         }
         val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        hdr.addView(TextView(this).apply { text = "Escáner de productos"; textSize = 20f; setTextColor(ink); setTypeface(null, Typeface.BOLD); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        hdr.addView(TextView(this).apply { text = "Escáner continuo"; textSize = 20f; setTextColor(ink); setTypeface(null, Typeface.BOLD); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
         val closeBtn = Button(this).apply { text = "✕"; textSize = 14f; setTextColor(ink); background = roundBg(bgGray, 10f); layoutParams = LinearLayout.LayoutParams(dp(40f), dp(40f)) }
         hdr.addView(closeBtn); card.addView(hdr)
 
         val darkBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.rgb(12, 13, 16), 16f); setPadding(dp(14f), dp(14f), dp(14f), dp(16f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         var torchOn = false; var useFront = false; var camera: android.hardware.Camera? = null
-        var isHandlingScan = false
+        var isDecoding = false
+        var scanCount = 0
+        val recentCodes = HashMap<String, Long>()
+
+        val statusTv = TextView(this).apply {
+            text = if (scanPurpose == "SALE") "Caja: ${cart.size} líneas · Listo para pasar productos" else "Apunta al código de barras"
+            textSize = 13f; setTextColor(Color.rgb(180, 255, 200)); setPadding(0, 0, 0, dp(8f))
+        }
+        darkBox.addView(statusTv)
 
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnCam = Button(this).apply { text = "Cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(42f)).apply { rightMargin = dp(8f) } }
@@ -1503,7 +1510,7 @@ class MainActivity : Activity() {
         val btnSwitch = Button(this).apply { text = "Cambiar cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(42f)) }
         row1.addView(btnCam); row1.addView(btnTorch); row1.addView(btnSwitch); darkBox.addView(row1)
 
-        val btnSearch = Button(this).apply { text = "Buscar"; isAllCaps = false; setTextColor(ink); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(42f)).apply { topMargin = dp(8f) } }
+        val btnSearch = Button(this).apply { text = "Buscar manual"; isAllCaps = false; setTextColor(ink); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(42f)).apply { topMargin = dp(8f) } }
         darkBox.addView(btnSearch)
 
         val previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(138, 138, 138)); layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(14f) } }
@@ -1514,9 +1521,21 @@ class MainActivity : Activity() {
         guide.addView(View(this).apply { setBackgroundColor(redBright); layoutParams = FrameLayout.LayoutParams(-1, dp(3f), Gravity.BOTTOM) })
         previewFrame.addView(guide); darkBox.addView(previewFrame)
 
-        darkBox.addView(TextView(this).apply { text = "Centra el código de barras dentro del marco.\nLectura automática."; textSize = 14f; setTextColor(Color.WHITE); setPadding(0, dp(14f), 0, dp(12f)) })
-        val btnCloseScan = Button(this).apply { text = "Cerrar escáner"; isAllCaps = false; setTextColor(ink); setTypeface(null, Typeface.BOLD); background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(-2, dp(46f)) }
-        darkBox.addView(btnCloseScan); card.addView(darkBox); root.addView(card); dialog.setContentView(root)
+        darkBox.addView(TextView(this).apply { text = "Lectura continua activa. No se cierra al escanear."; textSize = 13f; setTextColor(Color.WHITE); setPadding(0, dp(12f), 0, dp(10f)) })
+
+        val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnCloseScan = Button(this).apply {
+            text = "Cerrar escáner"; isAllCaps = false; setTextColor(ink); setTypeface(null, Typeface.BOLD)
+            background = roundBg(Color.WHITE, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f).apply { rightMargin = dp(8f) }
+        }
+        val btnCharge = Button(this).apply {
+            text = "Ir a cobrar"; isAllCaps = false; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            background = roundBg(redBright, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f)
+            visibility = if (scanPurpose == "SALE") View.VISIBLE else View.GONE
+        }
+        bottomRow.addView(btnCloseScan); bottomRow.addView(btnCharge); darkBox.addView(bottomRow)
+
+        card.addView(darkBox); root.addView(card); dialog.setContentView(root)
 
         fun setTorch(enable: Boolean) {
             try {
@@ -1528,6 +1547,7 @@ class MainActivity : Activity() {
                 camera?.parameters?.let { p -> p.flashMode = if (enable) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF; camera?.parameters = p; torchOn = enable }
             } catch (_: Exception) { msg("Linterna no disponible") }
         }
+
         fun releaseCamera() {
             try {
                 setTorch(false)
@@ -1537,18 +1557,32 @@ class MainActivity : Activity() {
                 camera = null
             } catch (_: Exception) { }
         }
-        fun rotateYuv90Cw(data: ByteArray, w: Int, h: Int): Pair<ByteArray, Pair<Int, Int>> {
-            val out = ByteArray(w * h)
-            for (x in 0 until w) {
-                for (y in 0 until h) {
-                    out[x * h + (h - 1 - y)] = data[y * w + x]
+
+        fun decodeYuvFast(data: ByteArray, w: Int, h: Int): String? {
+            val cropW = (w * 0.9f).toInt().coerceAtLeast(1)
+            val cropH = (h * 0.45f).toInt().coerceAtLeast(1)
+            val left = ((w - cropW) / 2).coerceAtLeast(0)
+            val top = ((h - cropH) / 2).coerceAtLeast(0)
+            val srcDirect = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
+            return try {
+                barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcDirect)))?.text?.trim()
+            } catch (_: Exception) {
+                val out = ByteArray(cropW * cropH)
+                for (x in 0 until cropW) {
+                    for (y in 0 until cropH) {
+                        out[x * cropH + (cropH - 1 - y)] = data[(top + y) * w + (left + x)]
+                    }
                 }
+                val srcRot = PlanarYUVLuminanceSource(out, cropH, cropW, 0, 0, cropH, cropW, false)
+                try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(srcRot)))?.text?.trim() } catch (_: Exception) { null }
+            } finally {
+                barcodeReader.reset()
             }
-            return out to (h to w)
         }
+
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera()
-            isHandlingScan = false
+            isDecoding = false
             try {
                 val camId = if (useFront) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
                 val c = android.hardware.Camera.open(camId)
@@ -1557,47 +1591,51 @@ class MainActivity : Activity() {
                     flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
                     val focusModes = supportedFocusModes
                     when {
+                        focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true ->
+                            focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
                         focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true ->
                             focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
                         focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true ->
                             focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
                     }
+                    previewSizes.minByOrNull { kotlin.math.abs(it.width * it.height - 640 * 480) }?.let {
+                        setPreviewSize(it.width, it.height)
+                    }
                 }
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallback { data, cam ->
-                    if (isHandlingScan) return@setPreviewCallback
+                    if (isDecoding) return@setPreviewCallback
                     val size = cam.parameters.previewSize ?: return@setPreviewCallback
                     val now = System.currentTimeMillis()
-                    if (now - lastScanTimeMs < 350L) return@setPreviewCallback
+                    if (now - lastScanTimeMs < 140L) return@setPreviewCallback
+                    isDecoding = true
                     val frameCopy = data.copyOf()
                     val w = size.width
                     val h = size.height
 
                     scanExecutor.execute {
-                        if (isHandlingScan) return@execute
                         try {
-                            val (rotated, dims) = rotateYuv90Cw(frameCopy, w, h)
-                            val rw = dims.first
-                            val rh = dims.second
-                            val cropW = (rw * 0.9f).toInt().coerceAtLeast(1)
-                            val cropH = (rh * 0.45f).toInt().coerceAtLeast(1)
-                            val left = ((rw - cropW) / 2).coerceAtLeast(0)
-                            val top = ((rh - cropH) / 2).coerceAtLeast(0)
-
-                            val source = PlanarYUVLuminanceSource(rotated, rw, rh, left, top, cropW, cropH, false)
-                            val result = barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-                            val text = result?.text?.trim().orEmpty()
-                            if (text.isNotBlank() && (text != lastScannedCode || now - lastScanTimeMs > 2000L)) {
-                                isHandlingScan = true
-                                lastScannedCode = text
-                                lastScanTimeMs = System.currentTimeMillis()
-                                runOnUiThread {
-                                    releaseCamera()
-                                    dialog.dismiss()
-                                    handleScannedCode(text)
+                            val text = decodeYuvFast(frameCopy, w, h).orEmpty()
+                            if (text.isNotBlank()) {
+                                val tNow = System.currentTimeMillis()
+                                val prev = recentCodes[text] ?: 0L
+                                if (tNow - prev > 1000L) {
+                                    recentCodes[text] = tNow
+                                    lastScannedCode = text
+                                    lastScanTimeMs = tNow
+                                    runOnUiThread {
+                                        val added = handleScannedCodeContinuous(text)
+                                        if (added) {
+                                            scanCount += 1
+                                            val totalAmt = cart.sumOf { it.total }
+                                            statusTv.text = "Leídos: $scanCount · Último: $text · Caja: ${money(totalAmt)}"
+                                        }
+                                    }
                                 }
                             }
-                        } catch (_: Exception) { } finally { barcodeReader.reset() }
+                        } finally {
+                            isDecoding = false
+                        }
                     }
                 }
                 c.startPreview(); camera = c; torchOn = false
@@ -1613,36 +1651,56 @@ class MainActivity : Activity() {
         btnTorch.setOnClickListener { setTorch(!torchOn) }
         btnSwitch.setOnClickListener { useFront = !useFront; startCameraPreview(surfaceView.holder) }
         btnSearch.setOnClickListener {
-            releaseCamera(); dialog.dismiss()
             val inp = EditText(this).apply { hint = "Código o nombre" }
             AlertDialog.Builder(this).setTitle("Buscar producto").setView(inp).setPositiveButton("OK") { _, _ ->
-                val code = inp.text.toString().trim(); if (code.isNotBlank()) handleScannedCode(code)
+                val code = inp.text.toString().trim()
+                if (code.isNotBlank()) {
+                    if (handleScannedCodeContinuous(code)) {
+                        scanCount += 1
+                        statusTv.text = "Leídos: $scanCount · Último: $code · Caja: ${money(cart.sumOf { it.total })}"
+                    }
+                }
             }.show()
         }
-        val dismissAll = { releaseCamera(); dialog.dismiss() }
-        closeBtn.setOnClickListener { dismissAll() }; btnCloseScan.setOnClickListener { dismissAll() }
-        dialog.setOnDismissListener { releaseCamera() }; dialog.show()
+        val dismissOnly = { releaseCamera(); scanPurpose = ""; renderApp(); dialog.dismiss() }
+        closeBtn.setOnClickListener { dismissOnly() }
+        btnCloseScan.setOnClickListener { dismissOnly() }
+        btnCharge.setOnClickListener {
+            releaseCamera()
+            scanPurpose = ""
+            activeTab = "Ventas"
+            renderApp()
+            dialog.dismiss()
+        }
+        dialog.setOnDismissListener { releaseCamera() }
+        dialog.show()
     }
 
-    private fun handleScannedCode(code: String) {
-        playScanBeep()
+    private fun handleScannedCodeContinuous(code: String): Boolean {
         val clean = code.trim()
-        when (scanPurpose) {
+        if (clean.isEmpty()) return false
+        return when (scanPurpose) {
             "PRODUCT" -> {
+                playScanBeep()
                 productBarcodeField?.setText(clean)
                 msg("Código: $clean")
+                true
             }
             "SALE" -> {
                 val foundId = db.findProduct(clean)
                 if (foundId != null) {
-                    addToCart(foundId)
-                    msg("Agregado a caja: $clean")
+                    playScanBeep()
+                    val line = db.product(foundId, selectedCustomer != null) ?: return false
+                    val i = cart.indexOfFirst { it.id == foundId }
+                    if (i >= 0) cart[i] = cart[i].copy(qty = cart[i].qty + 1.0) else cart.add(line)
+                    true
                 } else {
-                    msg("No encontrado en inventario: $clean")
+                    msg("No encontrado: $clean")
+                    false
                 }
             }
+            else -> false
         }
-        scanPurpose = ""
     }
 
     private fun playScanBeep() {
@@ -1683,7 +1741,7 @@ class MainActivity : Activity() {
             return
         }
         val res = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
-        if (res != null) { val code = res.contents.orEmpty(); if (code.isNotBlank()) handleScannedCode(code); scanPurpose = ""; return }
+        if (res != null) { val code = res.contents.orEmpty(); if (code.isNotBlank()) handleScannedCodeContinuous(code); scanPurpose = ""; return }
         super.onActivityResult(requestCode, resultCode, data)
     }
 }
