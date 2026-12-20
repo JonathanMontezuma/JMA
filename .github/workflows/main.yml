@@ -163,6 +163,8 @@ jobs:
           except ImportError:
               has_pil = False
 
+          convert_bin = shutil.which("convert")
+
           for folder, px in sizes.items():
               out_dir = res_root / folder
               out_dir.mkdir(parents=True, exist_ok=True)
@@ -172,8 +174,8 @@ jobs:
                   im = Image.open(src).convert("RGBA").resize((px, px), Image.Resampling.LANCZOS)
                   im.save(dst)
                   im.save(dst_round)
-              elif shutil.study_convert := shutil.which("convert"):
-                  subprocess.run([shutil_convert, str(src), "-resize", f"{px}x{px}!", str(dst)], check=True)
+              elif convert_bin:
+                  subprocess.run([convert_bin, str(src), "-resize", f"{px}x{px}!", str(dst)], check=True)
                   shutil.copy2(dst, dst_round)
               else:
                   shutil.copy2(src, dst)
