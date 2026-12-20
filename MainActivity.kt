@@ -315,7 +315,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 7) {
                 put("received", appliedTotal); put("change", 0.0); put("date", now); put("status", "OK")
             })
             d.setTransactionSuccessful()
-            return Receipt(id, number, actor, customerName, email, true, if (payAll) "CANCELACIÓN $method" else "ABONO $method", appliedTotal, 0.0, appliedTotal, 0.0, pendingAfter, now, lines)
+            return Receipt(id, number, actor, customerName, email, email.isNotBlank(), if (payAll) "CANCELACIÓN $method" else "ABONO $method", appliedTotal, 0.0, appliedTotal, 0.0, pendingAfter, now, lines)
         } finally { d.endTransaction() }
     }
 
@@ -495,6 +495,11 @@ class MainActivity : Activity() {
         val cur = db.setting("currency_symbol", "B/.").trim()
         val formatted = String.format(Locale.US, "%.2f", v).replace('.', ',')
         return if (cur.equals("USD", true) || cur == "$") "$$formatted" else "$cur$formatted"
+    }
+
+    private fun sellerNameOnly(rawSeller: String): String {
+        val cleaned = rawSeller.substringBefore("(").trim()
+        return if (cleaned.matches(Regex("\\d+"))) "Administrador" else cleaned.ifBlank { "Administrador" }
     }
 
     private fun bindSafeInsets(container: LinearLayout, headerOrTop: View, bottomBar: View? = null, baseTopPad: Int = 0) {
@@ -1148,6 +1153,9 @@ class MainActivity : Activity() {
 
     private fun showReceiptDialog(r: Receipt) {
         val file = makePdf(r)
+        val hasAffiliate = r.isAffiliate && r.email.isNotBlank()
+        val sellerClean = sellerNameOnly(r.seller)
+
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
         val card = LinearLayout(this).apply {
@@ -1198,8 +1206,8 @@ class MainActivity : Activity() {
         col.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(1f)).apply { bottomMargin = dp(12f) }; setBackgroundColor(Color.rgb(215, 219, 224)) })
 
         val infoLines = buildList {
-            if (db.setting("receipt_show_cashier", "1") == "1") add("Vendedor: ${r.seller}")
-            add("Cliente: ${r.customer}")
+            if (db.setting("receipt_show_cashier", "1") == "1") add("Vendedor: $sellerClean")
+            add(if (hasAffiliate) "Clientes (Afiliado): ${r.customer}" else "Cliente: ${r.customer}")
         }.joinToString("\n")
         col.addView(TextView(this).apply { text = infoLines; textSize = 15f; setTextColor(ink); setPadding(0, 0, 0, dp(10f)) })
 
@@ -1250,11 +1258,25 @@ class MainActivity : Activity() {
 
         centerText(db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), 14f, ink, bot = 16f)
 
-        col.addView(Button(this).apply {
-            text = "Imprimir / Guardar PDF"; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); background = roundBg(redPure, 12f)
-            layoutParams = LinearLayout.LayoutParams(-2, dp(48f)); setPadding(dp(20f), 0, dp(20f), 0)
-            setOnClickListener { sharePdf(file, r.email, r) }
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) }
+        }
+        actionsRow.addView(Button(this).apply {
+            text = "Imprimir"; isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            background = roundBg(redPure, 12f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f).apply { if (hasAffiliate) rightMargin = dp(8f) }
+            setOnClickListener { printPdf(file, r.number) }
         })
+        if (hasAffiliate) {
+            actionsRow.addView(Button(this).apply {
+                text = "Enviar comprobante"; isAllCaps = false; textSize = 15f; setTextColor(redPure); setTypeface(null, Typeface.BOLD)
+                background = roundBg(Color.WHITE, 12f, redPure)
+                layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f)
+                setOnClickListener { sendReceiptToGmail(file, r.email, r) }
+            })
+        }
+        col.addView(actionsRow)
 
         root.addView(card); dialog.setContentView(root); dialog.show()
     }
@@ -1264,7 +1286,7 @@ class MainActivity : Activity() {
         val pageWidth = 540; val pageHeight = 1120; val marginX = 28f; val contentW = pageWidth - marginX * 2f; val centerX = pageWidth / 2f
         val pdf = PdfDocument()
         var pageNum = 1; var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-        var canvas = page.canvas; var y = 48f
+        var canvas = page.canvas; var y = 44f
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 22f; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); textAlign = Paint.Align.CENTER }
         val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 18f; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); textAlign = Paint.Align.CENTER }
@@ -1275,7 +1297,6 @@ class MainActivity : Activity() {
         val boldRight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.RIGHT }
         val regLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 13f }
         val regMuted = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = muted; textSize = 12f }
-        val regRight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 13f; textAlign = Paint.Align.RIGHT }
 
         fun ensureSpace(needed: Float) {
             if (y + needed > pageHeight - 40f) {
@@ -1295,20 +1316,35 @@ class MainActivity : Activity() {
         }
 
         val docTitle = db.setting("receipt_title", "FACTURA").ifBlank { "FACTURA" }.uppercase(Locale.getDefault())
-        canvas.drawText(docTitle, centerX, y, titlePaint); y += 26f
+        val sellerClean = sellerNameOnly(r.seller)
+        val hasAffiliate = r.isAffiliate && r.email.isNotBlank()
+
+        // 1) Logotipo al inicio del encabezado
+        receiptBitmap()?.let { bmp ->
+            val ratio = minOf(155f / bmp.width.coerceAtLeast(1), 86f / bmp.height.coerceAtLeast(1))
+            val drawW = bmp.width * ratio; val drawH = bmp.height * ratio
+            canvas.drawBitmap(bmp, null, RectF(centerX - drawW / 2f, y, centerX + drawW / 2f, y + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+            y += drawH + 16f
+        }
+
+        // 2) Descripción y detalles
+        canvas.drawText(docTitle, centerX, y, titlePaint); y += 25f
         canvas.drawText("Factura # ${r.number} · Fecha: ${r.date}", centerX, y, subCenter); y += 20f
         canvas.drawText(db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }, centerX, y, brandPaint); y += 22f
 
-        val meta = listOf(db.setting("business_address", ""), db.setting("business_phone", "").let { if (it.isNotBlank()) "Tel: $it" else "" }, db.setting("business_email", "")).filter { it.isNotBlank() }.joinToString(" · ")
+        val meta = listOf(
+            db.setting("business_address", ""),
+            db.setting("business_phone", "").let { if (it.isNotBlank()) "Tel: $it" else "" },
+            db.setting("business_email", "")
+        ).filter { it.isNotBlank() }.joinToString(" · ")
         if (meta.isNotBlank()) wrapLines(meta, contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 18f }
 
-        receiptBitmap()?.let { bmp ->
-            val ratio = minOf(140f / bmp.width.coerceAtLeast(1), 82f / bmp.height.coerceAtLeast(1))
-            val drawW = bmp.width * ratio; val drawH = bmp.height * ratio
-            canvas.drawBitmap(bmp, null, RectF(centerX - drawW / 2f, y + 6f, centerX + drawW / 2f, y + 6f + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
-            y += drawH + 22f
-        }
-        canvas.drawLine(marginX, y, pageWidth - marginX, y, linePaint); y += 24f
+        canvas.drawLine(marginX, y, pageWidth - marginX, y, linePaint); y += 22f
+
+        // 3) Vendedor (sin PIN) y cliente afiliado
+        canvas.drawText("Vendedor: $sellerClean", marginX + 4f, y, regLeft); y += 20f
+        val customerLine = if (hasAffiliate) "Clientes (Afiliado): ${r.customer}" else "Cliente: ${r.customer}"
+        canvas.drawText(customerLine, marginX + 4f, y, boldLeft); y += 24f
 
         val colRightX = pageWidth - marginX - 6f
         canvas.drawRect(marginX, y - 16f, pageWidth - marginX, y + 12f, headerBarPaint)
@@ -1328,14 +1364,14 @@ class MainActivity : Activity() {
             canvas.drawText(qtyStr, marginX + 6f, y, regLeft)
             nameLines.forEachIndexed { idx, part -> canvas.drawText(part, cQtyEnd + 6f, y + idx * 17f, if (idx == 0) regLeft else regMuted) }
             canvas.drawText(fmtInvoiceMoney(unitApplied), cNameEnd + 6f, y, regLeft)
-            canvas.drawText(fmtInvoiceMoney(line.total), colRightX, y, regRight); y += rowH
+            canvas.drawText(fmtInvoiceMoney(line.total), colRightX, y, boldRight); y += rowH
         }
 
         y += 12f
         canvas.drawText("Total general", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.total), colRightX, y, boldRight); y += 26f
         if (r.method.contains("EFECTIVO")) {
-            canvas.drawText("Efectivo recibido", centerX - 20f, y, regRight); canvas.drawText(fmtInvoiceMoney(r.received), colRightX, y, regRight); y += 22f
-            canvas.drawText("Monto del cambio", centerX - 20f, y, regRight); canvas.drawText(fmtInvoiceMoney(r.change), colRightX, y, regRight); y += 24f
+            canvas.drawText("Efectivo recibido", centerX - 20f, y, boldRight); canvas.drawText(fmtInvoiceMoney(r.received), colRightX, y, boldRight); y += 22f
+            canvas.drawText("Monto del cambio", centerX - 20f, y, boldRight); canvas.drawText(fmtInvoiceMoney(r.change), colRightX, y, boldRight); y += 24f
         }
         if (r.pendingBalance > 0.0) { canvas.drawText("Saldo pendiente", marginX + 4f, y, boldLeft); canvas.drawText(fmtInvoiceMoney(r.pendingBalance), colRightX, y, boldRight); y += 24f }
         wrapLines(db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), contentW, subCenter).forEach { canvas.drawText(it, centerX, y, subCenter); y += 20f }
@@ -1343,17 +1379,42 @@ class MainActivity : Activity() {
         pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
     }
 
-    private fun sharePdf(file: File, email: String, r: Receipt) {
+    private fun printPdf(file: File, docName: String) {
+        val uri: Uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { startActivity(intent) } catch (_: Exception) { startActivity(Intent.createChooser(intent, "Abrir o imprimir $docName")) }
+    }
+
+    private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
         val uri: Uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
         val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.")
             .replace("{cliente}", r.customer).replace("{numero}", r.number)
             .replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"; putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Comprobante ${r.number}"); putExtra(Intent.EXTRA_TEXT, tpl)
-            if (email.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+        val gmailIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            setPackage("com.google.android.gm")
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim()))
+            putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
+            putExtra(Intent.EXTRA_TEXT, tpl)
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, "Enviar comprobante"))
+        }
+        try {
+            startActivity(gmailIntent)
+        } catch (_: ActivityNotFoundException) {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "message/rfc822"
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim()))
+                putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
+                putExtra(Intent.EXTRA_TEXT, tpl)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(fallback, "Enviar comprobante"))
+        }
     }
 
     private fun adminGate(next: () -> Unit) {
