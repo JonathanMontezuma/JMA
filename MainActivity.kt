@@ -2075,7 +2075,8 @@ class MainActivity : Activity() {
             val (maxW, maxH) = receiptLogoSizePx()
             val ratio = minOf(maxW.toFloat() / bmp.width.coerceAtLeast(1), maxH.toFloat() / bmp.height.coerceAtLeast(1))
             val drawW = bmp.width * ratio; val drawH = bmp.height * ratio
-            canvas.drawBitmap(bmp, null, RectF(centerX - drawW / 2f, y, centerX + drawW / 2f, y + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+            val srcRect = Rect(0, 0, bmp.width, bmp.height)
+            canvas.drawBitmap(bmp, srcRect, RectF(centerX - drawW / 2f, y, centerX + drawW / 2f, y + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
             y += drawH + 14f
         }
 
@@ -2138,7 +2139,8 @@ class MainActivity : Activity() {
         val barcodeDigits = numericInvoiceBarcode(r.number, r.date)
         generateBarcodeBitmap(barcodeDigits, 440, 84)?.let { bBmp ->
             y += 12f
-            canvas.drawBitmap(bBmp, null, RectF(centerX - 180f, y, centerX + 180f, y + 68f), null)
+            val srcBar = Rect(0, 0, bBmp.width, bBmp.height)
+            canvas.drawBitmap(bBmp, srcBar, RectF(centerX - 180f, y, centerX + 180f, y + 68f), null)
             y += 82f
             canvas.drawText(barcodeDigits, centerX, y, subCenter)
         }
