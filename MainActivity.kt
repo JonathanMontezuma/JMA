@@ -30,6 +30,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -185,19 +188,21 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 9) {
     fun createUser(u: String, p: String, role: String) {
         val cleanUser = u.trim()
         val cleanPin = p.trim()
+        val cleanRole = role.trim().uppercase(Locale.US)
         require(cleanUser.matches(Regex("\\d{4}")))
         require(cleanPin.matches(Regex("\\d{4}")))
+        require(cleanRole == "ADMIN" || cleanRole == "SELLER")
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         writableDatabase.insertOrThrow("users", null, ContentValues().apply {
             put("username", cleanUser)
             put("salt", salt.joinToString("") { "%02x".format(it) })
             put("password", hash(cleanPin, salt))
-            put("role", role)
+            put("role", cleanRole)
             put("active", 1)
         })
     }
 
-    fun updateUserCredentials(id: Long, newUsername: String, newPin: String) {
+    fun updateUserCredentials(id: Long, newUsername: String, newPin: String, newRole: String? = null) {
         val cleanUser = newUsername.trim()
         val cleanPin = newPin.trim()
         require(cleanUser.matches(Regex("\\d{4}"))) { "El usuario debe tener 4 dígitos" }
@@ -213,6 +218,11 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 9) {
                 put("username", cleanUser)
                 put("salt", salt.joinToString("") { b -> "%02x".format(b) })
                 put("password", hash(cleanPin, salt))
+                if (newRole != null) {
+                    val r = newRole.trim().uppercase(Locale.US)
+                    require(r == "ADMIN" || r == "SELLER")
+                    put("role", r)
+                }
             }, "id=?", arrayOf(id.toString()))
             if (oldUser != cleanUser) {
                 val oldName = setting("seller_name_$oldUser", "")
@@ -225,8 +235,8 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 9) {
         } finally { d.endTransaction() }
     }
 
-    fun sellers(): List<Array<String>> = readableDatabase.rawQuery(
-        "SELECT id,username,role,active FROM users WHERE role='SELLER' ORDER BY id DESC", null
+    fun staffUsers(): List<Array<String>> = readableDatabase.rawQuery(
+        "SELECT id,username,role,active FROM users ORDER BY role ASC, id DESC", null
     ).use { c -> buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1), c.getString(2), c.getInt(3).toString())) } }
 
     fun setUserActive(id: Long, active: Boolean) {
@@ -234,7 +244,14 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 9) {
     }
 
     fun deleteUser(id: Long) {
-        writableDatabase.delete("users", "id=? AND role='SELLER'", arrayOf(id.toString()))
+        val adminCount = readableDatabase.rawQuery("SELECT COUNT(*) FROM users WHERE role='ADMIN' AND active=1", null).use { it.moveToFirst(); it.getInt(0) }
+        val targetRole = readableDatabase.rawQuery("SELECT role,active FROM users WHERE id=?", arrayOf(id.toString())).use {
+            if (it.moveToFirst()) Pair(it.getString(0), it.getInt(1)) else null
+        }
+        if (targetRole?.first == "ADMIN" && targetRole.second == 1 && adminCount <= 1) {
+            throw IllegalStateException("Debe quedar al menos un administrador activo")
+        }
+        writableDatabase.delete("users", "id=?", arrayOf(id.toString()))
     }
 
     private fun fromHex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -332,18 +349,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 9) {
             if (allowPromo && pb > 1 && pp in 1 until pb) descParts.add("${pb}x${pp}")
             if (allowDisc && baseDisc > 0.0) descParts.add("Desc. ${baseDisc.toInt()}%")
             CartLine(
-                id = it.getLong(0),
-                name = it.getString(1),
-                qty = 1.0,
-                price = it.getDouble(2),
-                tax = it.getDouble(3),
-                discount = if (allowDisc) baseDisc else 0.0,
-                discountScope = discScope,
-                promoBuy = if (allowPromo) pb else 0,
-                promoPay = if (allowPromo) pp else 0,
-                promoScope = promoScope,
-                secondDiscountPct = if (allowSec) secDisc else 0.0,
-                secondScope = secScope,
+                id = it.getLong(0), name = it.getString(1), qty = 1.0, price = it.getDouble(2),
+                tax = it.getDouble(3), discount = if (allowDisc) baseDisc else 0.0, discountScope = discScope,
+                promoBuy = if (allowPromo) pb else 0, promoPay = if (allowPromo) pp else 0, promoScope = promoScope,
+                secondDiscountPct = if (allowSec) secDisc else 0.0, secondScope = secScope,
                 description = descParts.joinToString(" · ").ifBlank { "Estándar" }
             )
         }
@@ -676,6 +685,7 @@ class MainActivity : Activity() {
     private val reqCameraCode = 1001
     private val reqReceiptLogoCode = 2002
     private val reqRestoreJsonCode = 2003
+    private val reqAppIconCode = 2004
     private var username = ""
     private var role = ""
     private var activeTab = "Ventas"
@@ -686,6 +696,7 @@ class MainActivity : Activity() {
     private var productBarcodeField: EditText? = null
     private var returnSearchField: EditText? = null
     private var onReturnBarcodeScanned: ((String) -> Unit)? = null
+    private var pendingAppIconSourceUri: Uri? = null
     private val scanExecutor = Executors.newSingleThreadExecutor()
     private val barcodeReader = MultiFormatReader().apply {
         setHints(mapOf(
@@ -732,7 +743,17 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = dp(v.toFloat())
     private fun msg(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
+    private fun customAppIconBitmap(): Bitmap? {
+        val path = db.setting("app_icon_path", "")
+        if (path.isNotBlank()) {
+            val f = File(path)
+            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.let { return it }
+        }
+        return null
+    }
+
     private fun logoBitmap(): Bitmap? {
+        customAppIconBitmap()?.let { return it }
         for (name in listOf("jma_montezuma_logo.png", "icon.png", "logo.png")) {
             try { assets.open(name).use { return BitmapFactory.decodeStream(it) } } catch (_: Exception) { }
         }
@@ -763,6 +784,111 @@ class MainActivity : Activity() {
         "PEQUEÑO" -> dp(100f) to dp(48f)
         "GRANDE" -> dp(210f) to dp(105f)
         else -> dp(150f) to dp(74f)
+    }
+
+    private fun cropRoundedSquareIcon(
+        source: Bitmap,
+        zoomPercent: Int,
+        cornerPercent: Int,
+        outSize: Int = 512,
+        backgroundColor: Int = Color.WHITE
+    ): Bitmap {
+        val zoom = (zoomPercent.coerceIn(50, 150)) / 100f
+        val baseSide = minOf(source.width, source.height).toFloat()
+        val cropSide = (baseSide / zoom).coerceAtMost(minOf(source.width, source.height).toFloat())
+        val left = ((source.width - cropSide) / 2f).coerceAtLeast(0f)
+        val top = ((source.height - cropSide) / 2f).coerceAtLeast(0f)
+        val srcRect = RectF(left, top, left + cropSide, top + cropSide)
+
+        val square = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        val sqCanvas = Canvas(square)
+        sqCanvas.drawColor(backgroundColor)
+        sqCanvas.drawBitmap(
+            source,
+            srcRect,
+            RectF(0f, 0f, outSize.toFloat(), outSize.toFloat()),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        )
+
+        val result = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        val radius = outSize * (cornerPercent.coerceIn(0, 50) / 100f)
+        val clipPath = Path().apply {
+            addRoundRect(RectF(0f, 0f, outSize.toFloat(), outSize.toFloat()), radius, radius, Path.Direction.CW)
+        }
+        canvas.clipPath(clipPath)
+        canvas.drawBitmap(square, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        square.recycle()
+        return result
+    }
+
+    private fun saveAndPinAppIcon(sourceUri: Uri, zoomPercent: Int, cornerPercent: Int) {
+        val rawBmp = contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it) }
+            ?: throw IllegalArgumentException("No se pudo leer la imagen")
+        val rounded = cropRoundedSquareIcon(rawBmp, zoomPercent, cornerPercent, 512, Color.WHITE)
+        val file = File(filesDir, "app_icon_rounded.png")
+        FileOutputStream(file).use { rounded.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        db.setSetting("app_icon_path", file.absolutePath)
+        db.setSetting("app_icon_zoom", zoomPercent.toString())
+        db.setSetting("app_icon_radius", cornerPercent.toString())
+
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val shortcutInfo = ShortcutInfoCompat.Builder(this, "jma_montezuma_pos_icon")
+            .setShortLabel(db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" })
+            .setIcon(IconCompat.createWithBitmap(rounded))
+            .setIntent(launchIntent)
+            .build()
+        if (ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
+            ShortcutManagerCompat.requestPinShortcut(this, shortcutInfo, null)
+            msg("Icono redondeado guardado. Confirme el acceso directo en su pantalla de inicio.")
+        } else {
+            msg("Icono guardado para la app (su launcher no admite fijar accesos directos).")
+        }
+    }
+
+    private fun showAppIconEditorDialog(sourceUri: Uri) {
+        val rawBmp = contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it) }
+        if (rawBmp == null) { msg("No se pudo cargar la imagen"); return }
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(12f), dp(16f), dp(12f)) }
+        val preview = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(150f), dp(150f)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10f) }
+        }
+        val savedZoom = db.setting("app_icon_zoom", "100").toIntOrNull()?.coerceIn(50, 150) ?: 100
+        val savedRad = db.setting("app_icon_radius", "32").toIntOrNull()?.coerceIn(0, 50) ?: 32
+        val zoomLabel = TextView(this).apply { text = "Tamaño / recorte: $savedZoom%"; setTextColor(ink) }
+        val zoomSeek = SeekBar(this).apply { max = 100; progress = savedZoom - 50 }
+        val radLabel = TextView(this).apply { text = "Esquinas redondeadas: $savedRad%"; setTextColor(ink) }
+        val radSeek = SeekBar(this).apply { max = 50; progress = savedRad }
+
+        fun refreshPreview() {
+            val z = 50 + zoomSeek.progress
+            val r = radSeek.progress
+            zoomLabel.text = "Tamaño / recorte: $z%"
+            radLabel.text = "Esquinas redondeadas: $r%"
+            preview.setImageBitmap(cropRoundedSquareIcon(rawBmp, z, r, 320, Color.WHITE))
+        }
+        refreshPreview()
+
+        val listener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { refreshPreview() }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+        zoomSeek.setOnSeekBarChangeListener(listener)
+        radSeek.setOnSeekBarChangeListener(listener)
+
+        box.addView(preview); box.addView(zoomLabel); box.addView(zoomSeek); box.addView(radLabel); box.addView(radSeek)
+        AlertDialog.Builder(this).setTitle("Ajustar App icono").setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aplicar") { _, _ ->
+                try { saveAndPinAppIcon(sourceUri, 50 + zoomSeek.progress, radSeek.progress); renderApp() }
+                catch (e: Exception) { msg(e.message ?: "Error al guardar icono") }
+            }.show()
     }
 
     private fun generateBarcodeBitmap(content: String, widthPx: Int = 520, heightPx: Int = 110): Bitmap? {
@@ -940,67 +1066,56 @@ class MainActivity : Activity() {
     private fun renderApp() {
         actionBar?.hide()
         val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bgGray); layoutParams = ViewGroup.LayoutParams(-1, -1) }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(redPure); setPadding(dp(14f), dp(14f), dp(14f), dp(12f)); gravity = Gravity.CENTER_VERTICAL }
-        val leftHdr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) } }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(redPure); setPadding(dp(12f), dp(14f), dp(12f), dp(12f)); gravity = Gravity.CENTER_VERTICAL }
+
+        header.addView(Button(this).apply {
+            text = "☰"; textSize = 17f; setTextColor(Color.WHITE)
+            background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 200, 208))
+            layoutParams = LinearLayout.LayoutParams(dp(42f), dp(36f)).apply { rightMargin = dp(8f) }
+            setOnClickListener { openLeftMenuDialog() }
+        })
+
+        val midHdr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) } }
         val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         logoBitmap()?.let { bmp ->
             titleRow.addView(ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(8f) } })
         }
         val bizName = db.setting("business_name", "JMA Montezuma").trim().ifBlank { "JMA Montezuma" }
-        titleRow.addView(TextView(this).apply { text = "JMA MONTEZUMA"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-        leftHdr.addView(titleRow)
-        if (!bizName.equals("JMA Montezuma", ignoreCase = true)) {
-            leftHdr.addView(TextView(this).apply { text = bizName; textSize = 12f; setTextColor(Color.rgb(255, 228, 232)); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-        }
-        header.addView(leftHdr)
-
-        val rightHdr = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
+        titleRow.addView(TextView(this).apply { text = "JMA MONTEZUMA"; textSize = 16f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        midHdr.addView(titleRow)
         val sellerLabel = sellerNameOnly(sellerDisplay()).let { clean ->
             if (clean.equals("Administrador", ignoreCase = true) && role == "ADMIN") "Administrador ($username)"
             else sellerDisplay()
         }
-        rightHdr.addView(TextView(this).apply {
-            text = "Vendedor: $sellerLabel"
-            textSize = 11f
-            setTextColor(Color.rgb(255, 232, 236))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, dp(2f), dp(3f))
+        midHdr.addView(TextView(this).apply {
+            text = if (!bizName.equals("JMA Montezuma", ignoreCase = true)) "$bizName · $sellerLabel" else "Usuario: $sellerLabel"
+            textSize = 11f; setTextColor(Color.rgb(255, 232, 236)); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         })
-        val rightBtns = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        rightBtns.addView(Button(this).apply {
+        header.addView(midHdr)
+
+        header.addView(Button(this).apply {
             text = "Cerrar sesión"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE)
             background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 200, 208))
-            layoutParams = LinearLayout.LayoutParams(-2, dp(34f)).apply { rightMargin = dp(6f) }
+            layoutParams = LinearLayout.LayoutParams(-2, dp(36f))
             setOnClickListener { cart.clear(); selectedCustomer = null; selectedCedula = null; login() }
         })
-        rightBtns.addView(Button(this).apply {
-            text = "☰"; textSize = 16f; setTextColor(Color.WHITE)
-            background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 200, 208))
-            layoutParams = LinearLayout.LayoutParams(dp(40f), dp(34f))
-            setOnClickListener { openRightMenuDialog() }
-        })
-        rightHdr.addView(rightBtns)
-        header.addView(rightHdr); shell.addView(header)
+        shell.addView(header)
 
-        val tabs = listOf("Ventas", "Artículos", "Clientes", "Informes", "Más")
-        val tabSc = HorizontalScrollView(this).apply { setBackgroundColor(Color.WHITE); isHorizontalScrollBarEnabled = false }
-        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8f), 0, dp(8f), 0) }
+        val tabs = listOf("Ventas", "Artículos", "Clientes", "Informes")
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.WHITE); layoutParams = LinearLayout.LayoutParams(-1, -2) }
         tabs.forEach { t ->
             val selected = t == activeTab
-            val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12f), dp(12f), dp(12f), 0) }
-            wrap.addView(TextView(this).apply { text = t; textSize = 14f; setTextColor(if (selected) redPure else muted); setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL) })
+            val wrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                setPadding(dp(4f), dp(12f), dp(4f), 0)
+            }
+            wrap.addView(TextView(this).apply { text = t; textSize = 13.5f; maxLines = 1; setTextColor(if (selected) redPure else muted); setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL) })
             wrap.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(3f)).apply { topMargin = dp(8f) }; setBackgroundColor(if (selected) redPure else Color.TRANSPARENT) })
             wrap.setOnClickListener { activeTab = t; renderApp() }
             tabRow.addView(wrap)
         }
-        tabSc.addView(tabRow); shell.addView(tabSc)
+        shell.addView(tabRow)
 
         val bodySc = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f); isFillViewport = true }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14f), dp(14f), dp(14f), dp(24f)) }
@@ -1022,12 +1137,12 @@ class MainActivity : Activity() {
         bindSafeInsets(shell, header, footer, baseTopPad = 12)
     }
 
-    private fun openRightMenuDialog() {
+    private fun openLeftMenuDialog() {
         val dlg = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(120, 0, 0, 0)); setOnClickListener { dlg.dismiss() } }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE); setPadding(dp(18f), dp(28f), dp(18f), dp(24f))
-            layoutParams = FrameLayout.LayoutParams(dp(295f), -1, Gravity.END)
+            layoutParams = FrameLayout.LayoutParams(dp(295f), -1, Gravity.START)
             setOnClickListener {}
         }
         panel.addView(TextView(this).apply { text = "Menú"; textSize = 22f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(14f)) })
@@ -1044,6 +1159,14 @@ class MainActivity : Activity() {
         menuBtn("2. Personal y vendedores") { adminCredentialsGate("Acceso personal (Admin)") { activeTab = "Más"; renderApp() } }
         menuBtn("3. Devolucionado") { adminCredentialsGate("Acceso devoluciones (Admin)") { activeTab = "Devolucionado"; renderApp() } }
         menuBtn("4. Ajuste y configuración de factura") { activeTab = "Más"; renderApp() }
+        menuBtn("5. App icono (Solo admin)") {
+            adminCredentialsGate("Cambiar App icono (Admin)") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }, reqAppIconCode)
+            }
+        }
         root.addView(panel); dlg.setContentView(root); dlg.show()
     }
 
@@ -1225,8 +1348,21 @@ class MainActivity : Activity() {
     private fun showReturnLookupDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(10f), dp(16f), dp(10f)) }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val inp = EditText(this).apply { hint = "Número de recibo (ej. 202612200002)"; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) } }
+        val inp = EditText(this).apply {
+            hint = "Número de recibo (ej. 202612200002)"
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) }
+        }
+        val statusTv = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(redPure)
+            setTypeface(null, Typeface.BOLD)
+            visibility = View.GONE
+            setPadding(0, dp(8f), 0, 0)
+        }
         returnSearchField = inp
+
+        lateinit var dlg: AlertDialog
         val btnScan = Button(this).apply {
             text = "Escanear"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 8f)
             setOnClickListener {
@@ -1234,26 +1370,56 @@ class MainActivity : Activity() {
                     val digits = code.filter { it.isDigit() }
                     if (digits.length >= 8) {
                         inp.setText(digits)
+                        val found = db.findSaleForReturn(digits)
+                        if (found == null) {
+                            statusTv.text = "Factura no encontrada"
+                            statusTv.visibility = View.VISIBLE
+                            inp.text.clear()
+                        } else {
+                            statusTv.visibility = View.GONE
+                            dlg.dismiss()
+                            showEditableReturnDialog(found.first, found.second, found.third)
+                        }
                     } else {
-                        msg("No se admite código de producto para devolución")
+                        statusTv.text = "Factura no encontrada"
+                        statusTv.visibility = View.VISIBLE
+                        inp.text.clear()
                     }
                 }
                 startBarcodeScan("RETURN_RECEIPT")
             }
         }
-        row.addView(inp); row.addView(btnScan); box.addView(row)
+        row.addView(inp); row.addView(btnScan); box.addView(row); box.addView(statusTv)
 
-        val dlg = AlertDialog.Builder(this).setTitle("Buscar recibo para devolución").setView(box)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Buscar") { _, _ ->
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Buscar recibo para devolución")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { d, _ -> d.dismiss() }
+            .setPositiveButton("Buscar", null)
+            .create()
+
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val raw = inp.text.toString().trim()
                 if (raw.uppercase(Locale.US).startsWith("PRD-")) {
-                    msg("No se admite código de producto; use el código del recibo"); return@setPositiveButton
+                    statusTv.text = "Factura no encontrada"
+                    statusTv.visibility = View.VISIBLE
+                    inp.text.clear()
+                    return@setOnClickListener
                 }
                 val found = db.findSaleForReturn(raw)
-                if (found == null) msg("Recibo no encontrado o ya devuelto")
-                else showEditableReturnDialog(found.first, found.second, found.third)
-            }.create()
+                if (found == null) {
+                    statusTv.text = "Factura no encontrada"
+                    statusTv.visibility = View.VISIBLE
+                    inp.text.clear()
+                } else {
+                    statusTv.visibility = View.GONE
+                    dlg.dismiss()
+                    showEditableReturnDialog(found.first, found.second, found.third)
+                }
+            }
+        }
         dlg.setOnDismissListener { returnSearchField = null; onReturnBarcodeScanned = null }
         dlg.show()
     }
@@ -1407,9 +1573,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         promoFieldsRow.addView(promoBuyInp); promoFieldsRow.addView(promoPayInp)
-        promoCheck.setOnCheckedChangeListener { _, checked ->
-            promoFieldsRow.visibility = if (checked) View.VISIBLE else View.GONE
-        }
+        promoCheck.setOnCheckedChangeListener { _, checked -> promoFieldsRow.visibility = if (checked) View.VISIBLE else View.GONE }
         val promoScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }
         promoScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(12) ?: "AFILIADO").coerceAtLeast(0))
 
@@ -1575,7 +1739,7 @@ class MainActivity : Activity() {
         listOf(rAux, rWeb, rTitle2, rNote).forEach { recCard.addView(it) }
 
         recCard.addView(TextView(this).apply { text = "Logotipo guardado:"; textSize = 13f; setTextColor(muted); setPadding(0, dp(8f), 0, dp(4f)) })
-        receiptBitmap()?.let { bmp ->
+        uploadedReceiptLogoBitmap()?.let { bmp ->
             val (w, h) = receiptLogoSizePx()
             recCard.addView(ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(w, h) })
         }
@@ -1636,37 +1800,44 @@ class MainActivity : Activity() {
         if (role != "ADMIN") {
             sellersCard.addView(TextView(this).apply { text = "Use el menú ☰ → 2. Personal y vendedores para autorizar con teclado numérico."; textSize = 13f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(4f)) })
         } else {
-            val sellerName = EditText(this).apply { hint = "Nombre del vendedor (opcional)"; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
+            val sellerName = EditText(this).apply { hint = "Nombre (opcional)"; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
             val sellerUser = EditText(this).apply { hint = "Usuario (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
             val sellerPin = EditText(this).apply { hint = "Contraseña / PIN (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
-            sellersCard.addView(sellerName); sellersCard.addView(sellerUser); sellersCard.addView(sellerPin)
+            val roleLabels = arrayOf("Vendedor", "Administrador")
+            val roleCodes = arrayOf("SELLER", "ADMIN")
+            val roleSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, roleLabels) }
+            sellersCard.addView(sellerName); sellersCard.addView(sellerUser); sellersCard.addView(sellerPin); sellersCard.addView(roleSpinner)
             sellersCard.addView(Button(this).apply {
-                text = "Agregar vendedor"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f)
+                text = "Registrar personal"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f)
                 setOnClickListener {
-                    adminCredentialsGate("Crear vendedor (Admin)") {
+                    adminCredentialsGate("Registrar personal (Admin)") {
                         try {
-                            val u = sellerUser.text.toString().trim(); val p = sellerPin.text.toString().trim(); val n = sellerName.text.toString().trim()
-                            db.createUser(u, p, "SELLER"); if (n.isNotBlank()) db.setSetting("seller_name_$u", n)
-                            msg("Vendedor agregado"); renderApp()
+                            val u = sellerUser.text.toString().trim(); val p = sellerPin.text.toString().trim()
+                            val n = sellerName.text.toString().trim(); val rCode = roleCodes[roleSpinner.selectedItemPosition]
+                            db.createUser(u, p, rCode); if (n.isNotBlank()) db.setSetting("seller_name_$u", n)
+                            msg("${roleLabels[roleSpinner.selectedItemPosition]} registrado"); renderApp()
                         } catch (_: Exception) { msg("Revise usuario y PIN de 4 dígitos") }
                     }
                 }
             })
-            db.sellers().forEach { s ->
-                val id = s[0].toLong(); val u = s[1]; val active = s[3] == "1"
+            db.staffUsers().forEach { s ->
+                val id = s[0].toLong(); val u = s[1]; val rCode = s[2]; val active = s[3] == "1"
+                val rText = if (rCode == "ADMIN") "Administrador" else "Vendedor"
                 val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
-                row.addView(TextView(this).apply { text = "Usuario: $u · ${if (active) "Activo" else "Inactivo"}"; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
+                row.addView(TextView(this).apply { text = "Usuario: $u · Cargo: $rText · ${if (active) "Activo" else "Inactivo"}"; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 actions.addView(Button(this).apply {
                     text = "Editar"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, dp(38f), 1f)
                     setOnClickListener {
-                        adminCredentialsGate("Editar vendedor (Admin)") {
+                        adminCredentialsGate("Editar usuario (Admin)") {
                             val b = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(8f), dp(16f), dp(8f)) }
                             val uInp = EditText(this@MainActivity).apply { hint = "Nuevo usuario (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER; setText(u) }
                             val pInp = EditText(this@MainActivity).apply { hint = "Nueva contraseña (4 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD }
-                            b.addView(uInp); b.addView(pInp)
-                            AlertDialog.Builder(this@MainActivity).setTitle("Editar vendedor").setView(b).setPositiveButton("Guardar") { _, _ ->
-                                try { db.updateUserCredentials(id, uInp.text.toString(), pInp.text.toString()); msg("Actualizado"); renderApp() }
+                            val rSp = Spinner(this@MainActivity).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, roleLabels) }
+                            rSp.setSelection(if (rCode == "ADMIN") 1 else 0)
+                            b.addView(uInp); b.addView(pInp); b.addView(rSp)
+                            AlertDialog.Builder(this@MainActivity).setTitle("Editar usuario").setView(b).setPositiveButton("Guardar") { _, _ ->
+                                try { db.updateUserCredentials(id, uInp.text.toString(), pInp.text.toString(), roleCodes[rSp.selectedItemPosition]); msg("Actualizado"); renderApp() }
                                 catch (e: Exception) { msg(e.message ?: "Error") }
                             }.show()
                         }
@@ -1678,7 +1849,11 @@ class MainActivity : Activity() {
                 })
                 actions.addView(Button(this).apply {
                     text = "Eliminar"; isAllCaps = false; setTextColor(redPure); layoutParams = LinearLayout.LayoutParams(0, dp(38f), 1f)
-                    setOnClickListener { adminCredentialsGate("Eliminar vendedor (Admin)") { db.deleteUser(id); renderApp() } }
+                    setOnClickListener {
+                        adminCredentialsGate("Eliminar usuario (Admin)") {
+                            try { db.deleteUser(id); renderApp() } catch (e: Exception) { msg(e.message ?: "No se pudo eliminar") }
+                        }
+                    }
                 })
                 row.addView(actions); sellersCard.addView(row)
             }
@@ -1733,13 +1908,9 @@ class MainActivity : Activity() {
 
     private fun makeInvoiceCell(text: String, weight: Float, gravity: Int, bold: Boolean = false, bgColor: Int = Color.WHITE) =
         TextView(this).apply {
-            this.text = text
-            textSize = 11.5f
-            setTextColor(ink)
-            this.gravity = gravity
+            this.text = text; textSize = 11.5f; setTextColor(ink); this.gravity = gravity
             if (bold) setTypeface(null, Typeface.BOLD)
-            background = cellBg(bgColor)
-            setPadding(dp(5f), dp(6f), dp(5f), dp(6f))
+            background = cellBg(bgColor); setPadding(dp(5f), dp(6f), dp(5f), dp(6f))
             layoutParams = TableRow.LayoutParams(0, -2, weight)
         }
 
@@ -1879,10 +2050,7 @@ class MainActivity : Activity() {
         if (current.isNotEmpty()) lines.add(current)
         var y = topY
         val step = paint.textSize + 4f
-        for (l in lines) {
-            canvas.drawText(l, x, y, paint)
-            y += step
-        }
+        for (l in lines) { canvas.drawText(l, x, y, paint); y += step }
         return y
     }
 
@@ -2024,38 +2192,22 @@ class MainActivity : Activity() {
         var camera: android.hardware.Camera? = null
         var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
         var torchOn = false
-        var previewW = 1
-        var previewH = 1
-        var frameW = 1
-        var frameH = 1
-        val isDecoding = AtomicBoolean(false)
-        val dialogOpen = AtomicBoolean(true)
-        var scanCount = 0
-        var lastAcceptedAtMs = 0L
+        var previewW = 1; var previewH = 1; var frameW = 1; var frameH = 1
+        val isDecoding = AtomicBoolean(false); val dialogOpen = AtomicBoolean(true)
+        var scanCount = 0; var lastAcceptedAtMs = 0L
 
         val statusTv = TextView(this).apply { text = "Apunta al código de barras"; textSize = 13f; setTextColor(Color.rgb(22, 101, 52)) }
         val previewFrame = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(24, 27, 32))
-            clipChildren = true
+            setBackgroundColor(Color.rgb(24, 27, 32)); clipChildren = true
             layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(12f); bottomMargin = dp(10f) }
         }
         val surfaceView = SurfaceView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
         previewFrame.addView(surfaceView)
 
-        val controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) }
-        }
-        val btnTorch = Button(this).apply {
-            text = "Linterna: OFF"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(8f) }
-        }
-        val btnRotate = Button(this).apply {
-            text = "Rotar cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f)
-        }
-        controlsRow.addView(btnTorch)
-        controlsRow.addView(btnRotate)
+        val controlsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) } }
+        val btnTorch = Button(this).apply { text = "Linterna: OFF"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(8f) } }
+        val btnRotate = Button(this).apply { text = "Rotar cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f) }
+        controlsRow.addView(btnTorch); controlsRow.addView(btnRotate)
 
         val btnCloseScan = Button(this).apply { text = "Cerrar escáner"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f) }
         card.addView(statusTv); card.addView(previewFrame); card.addView(controlsRow); card.addView(btnCloseScan)
@@ -2063,27 +2215,16 @@ class MainActivity : Activity() {
 
         fun applyAspectTransform() {
             if (frameW <= 0 || frameH <= 0 || previewW <= 0 || previewH <= 0) return
-            val rotatedPreviewW = previewH.toFloat()
-            val rotatedPreviewH = previewW.toFloat()
+            val camRatio = previewH.toFloat() / previewW.toFloat()
             val viewRatio = frameW.toFloat() / frameH.toFloat()
-            val camRatio = rotatedPreviewW / rotatedPreviewH
-            var scaleX = 1f
-            var scaleY = 1f
-            if (camRatio > viewRatio) {
-                scaleX = camRatio / viewRatio
-            } else {
-                scaleY = viewRatio / camRatio
-            }
-            surfaceView.pivotX = frameW / 2f
-            surfaceView.pivotY = frameH / 2f
-            surfaceView.scaleX = scaleX
-            surfaceView.scaleY = scaleY
+            var scaleX = 1f; var scaleY = 1f
+            if (camRatio > viewRatio) scaleX = camRatio / viewRatio else scaleY = viewRatio / camRatio
+            surfaceView.pivotX = frameW / 2f; surfaceView.pivotY = frameH / 2f
+            surfaceView.scaleX = scaleX; surfaceView.scaleY = scaleY
         }
 
         fun releaseCamera() {
-            dialogOpen.set(false)
-            torchOn = false
-            btnTorch.text = "Linterna: OFF"
+            dialogOpen.set(false); torchOn = false; btnTorch.text = "Linterna: OFF"
             try { camera?.setPreviewCallbackWithBuffer(null); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { }
         }
 
@@ -2106,51 +2247,33 @@ class MainActivity : Activity() {
 
         fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int): android.hardware.Camera.Size {
             val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f
-            return sizes.minByOrNull { sz ->
-                val ratio = sz.width.toFloat() / sz.height.toFloat()
-                kotlin.math.abs(ratio - targetRatio) * 1000f + kotlin.math.abs(sz.width - 1280) * 0.01f
-            } ?: sizes.first()
+            return sizes.minByOrNull { sz -> kotlin.math.abs(sz.width.toFloat() / sz.height.toFloat() - targetRatio) * 1000f + kotlin.math.abs(sz.width - 1280) * 0.01f } ?: sizes.first()
         }
 
         fun startCameraPreview(holder: SurfaceHolder) {
-            releaseCamera()
-            dialogOpen.set(true)
-            isDecoding.set(false)
+            releaseCamera(); dialogOpen.set(true); isDecoding.set(false)
             try {
                 val info = android.hardware.Camera.CameraInfo()
                 android.hardware.Camera.getCameraInfo(cameraId, info)
                 val c = android.hardware.Camera.open(cameraId)
-                val displayOrientation = if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) {
-                    (360 - (info.orientation % 360)) % 360
-                } else {
-                    (info.orientation - 0 + 360) % 360
-                }
+                val displayOrientation = if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) (360 - (info.orientation % 360)) % 360 else (info.orientation + 360) % 360
                 c.setDisplayOrientation(displayOrientation)
-
                 val params = c.parameters
                 val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1))
                 params.setPreviewSize(chosen.width, chosen.height)
                 params.previewFormat = ImageFormat.NV21
-                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                }
+                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
                 c.parameters = params
-                previewW = chosen.width
-                previewH = chosen.height
-                applyAspectTransform()
-
+                previewW = chosen.width; previewH = chosen.height; applyAspectTransform()
                 val supportsTorch = params.supportedFlashModes?.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH) == true
-                btnTorch.isEnabled = supportsTorch
-                btnTorch.alpha = if (supportsTorch) 1f else 0.45f
-
+                btnTorch.isEnabled = supportsTorch; btnTorch.alpha = if (supportsTorch) 1f else 0.45f
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallbackWithBuffer { data, cam ->
                     if (!dialogOpen.get() || data == null || !isDecoding.compareAndSet(false, true)) return@setPreviewCallbackWithBuffer
                     val size = cam.parameters.previewSize
                     scanExecutor.execute {
                         try {
-                            val text = tryDecodeLuminance(data, size.width, size.height)
-                                ?: tryDecodeLuminance(rotateYuv90CW(data, size.width, size.height), size.height, size.width)
+                            val text = tryDecodeLuminance(data, size.width, size.height) ?: tryDecodeLuminance(rotateYuv90CW(data, size.width, size.height), size.height, size.width)
                             val now = System.currentTimeMillis()
                             if (!text.isNullOrBlank() && now - lastAcceptedAtMs >= 500L) {
                                 lastAcceptedAtMs = now
@@ -2159,72 +2282,36 @@ class MainActivity : Activity() {
                                     val closeAfter = scanPurpose == "PRODUCT_FORM" || scanPurpose == "RETURN_RECEIPT"
                                     if (handleScannedCodeContinuous(text)) {
                                         if (closeAfter) { releaseCamera(); dialog.dismiss(); return@runOnUiThread }
-                                        scanCount += 1
-                                        statusTv.text = "Leídos: $scanCount · Último: $text"
+                                        scanCount += 1; statusTv.text = "Leídos: $scanCount · Último: $text"
                                     }
                                 }
                             }
-                        } finally {
-                            isDecoding.set(false)
-                            try { cam.addCallbackBuffer(data) } catch (_: Exception) { }
-                        }
+                        } finally { isDecoding.set(false); try { cam.addCallbackBuffer(data) } catch (_: Exception) { } }
                     }
                 }
                 val bytes = (chosen.width * chosen.height * ImageFormat.getBitsPerPixel(ImageFormat.NV21)) / 8 + 4096
-                c.addCallbackBuffer(ByteArray(bytes))
-                c.addCallbackBuffer(ByteArray(bytes))
-                c.startPreview()
-                camera = c
-            } catch (_: Exception) {
-                msg("No se pudo iniciar la cámara")
-            }
+                c.addCallbackBuffer(ByteArray(bytes)); c.addCallbackBuffer(ByteArray(bytes)); c.startPreview(); camera = c
+            } catch (_: Exception) { msg("No se pudo iniciar la cámara") }
         }
 
         btnTorch.setOnClickListener {
             val c = camera ?: return@setOnClickListener
             try {
-                val p = c.parameters
-                val modes = p.supportedFlashModes ?: return@setOnClickListener
-                if (!torchOn && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) {
-                    p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_TORCH
-                    c.parameters = p
-                    torchOn = true
-                    btnTorch.text = "Linterna: ON"
-                } else {
-                    p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF
-                    c.parameters = p
-                    torchOn = false
-                    btnTorch.text = "Linterna: OFF"
-                }
-            } catch (_: Exception) {
-                msg("Linterna no disponible en esta cámara")
-            }
+                val p = c.parameters; val modes = p.supportedFlashModes ?: return@setOnClickListener
+                if (!torchOn && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) { p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_TORCH; c.parameters = p; torchOn = true; btnTorch.text = "Linterna: ON" }
+                else { p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF; c.parameters = p; torchOn = false; btnTorch.text = "Linterna: OFF" }
+            } catch (_: Exception) { msg("Linterna no disponible en esta cámara") }
         }
-
         btnRotate.setOnClickListener {
-            val numCams = android.hardware.Camera.getNumberOfCameras()
-            if (numCams < 2) {
-                msg("Solo hay una cámara disponible")
-                return@setOnClickListener
-            }
-            cameraId = if (cameraId == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) {
-                android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
-            } else {
-                android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
-            }
+            if (android.hardware.Camera.getNumberOfCameras() < 2) { msg("Solo hay una cámara disponible"); return@setOnClickListener }
+            cameraId = if (cameraId == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
             startCameraPreview(surfaceView.holder)
         }
-
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) { startCameraPreview(holder) }
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                frameW = width
-                frameH = height
-                applyAspectTransform()
-            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { frameW = width; frameH = height; applyAspectTransform() }
             override fun surfaceDestroyed(holder: SurfaceHolder) { releaseCamera() }
         })
-
         btnCloseScan.setOnClickListener { releaseCamera(); scanPurpose = ""; renderApp(); dialog.dismiss() }
         dialog.setOnDismissListener { releaseCamera() }
         dialog.show()
@@ -2236,11 +2323,7 @@ class MainActivity : Activity() {
             "PRODUCT_FORM" -> { playScanBeep(); productBarcodeField?.setText(clean); scanPurpose = ""; true }
             "PRODUCT" -> { playScanBeep(); productBarcodeField?.setText(clean); msg("Código: $clean"); true }
             "RETURN_RECEIPT" -> { playScanBeep(); onReturnBarcodeScanned?.invoke(clean); scanPurpose = ""; true }
-            "SALE" -> {
-                val foundId = db.findProduct(clean)
-                if (foundId != null) { playScanBeep(); addToCart(foundId); true }
-                else { msg("No encontrado: $clean"); false }
-            }
+            "SALE" -> { val foundId = db.findProduct(clean); if (foundId != null) { playScanBeep(); addToCart(foundId); true } else { msg("No encontrado: $clean"); false } }
             else -> false
         }
     }
@@ -2258,6 +2341,13 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == reqAppIconCode && resultCode == RESULT_OK && data?.data != null) {
+            val uri = data.data!!
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+            pendingAppIconSourceUri = uri
+            showAppIconEditorDialog(uri)
+            return
+        }
         if (requestCode == reqReceiptLogoCode && resultCode == RESULT_OK && data?.data != null) {
             val uri = data.data!!
             try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
