@@ -54,6 +54,7 @@
       font-weight: 700;
       cursor: pointer;
     }
+    button:disabled { opacity: 0.65; cursor: not-allowed; }
     .msg {
       margin-top: 12px;
       font-size: 13px;
@@ -73,59 +74,63 @@
       <input id="cedula" name="cedula" type="text" required autocomplete="off" placeholder="Ej. 8-123-456" />
 
       <label for="name">Nombre y apellido</label>
-      <input id="name" name="name" type="text" required placeholder="Ej. Carmela Montezuma" />
+      <input id="name" name="name" type="text" required placeholder="Ingresa tu nombre" />
 
       <label for="email">Correo electrónico</label>
       <input id="email" name="email" type="email" required placeholder="correo@ejemplo.com" />
 
-      <button type="submit">Registrarme</button>
+      <button id="submitBtn" type="submit">Registrarme</button>
+      <div id="msg" class="msg" role="status" aria-live="polite"></div>
     </form>
-
-    <div class="msg" id="statusMsg"></div>
   </main>
 
   <script>
-    const ENDPOINT_URL = "";
+    const SUPABASE_URL = "https://unyvcingpbhhrfukcuqz.supabase.co";
+    const ENDPOINT_URL = `${SUPABASE_URL}/rest/v1/afiliados`;
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVueXZjaW5ncGJoaHJmdWtjdXF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4MTkzMjcsImV4cCI6MjExMzM5NTMyN30.RPg3rGl68Bgz1jRogvAUwmPHt2-VCbPJ3gWD77MYzHQ";
 
     const form = document.getElementById("customerForm");
-    const statusMsg = document.getElementById("statusMsg");
+    const submitBtn = document.getElementById("submitBtn");
+    const msg = document.getElementById("msg");
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      msg.textContent = "";
+      submitBtn.disabled = true;
+
       const payload = {
         cedula: document.getElementById("cedula").value.trim(),
-        name: document.getElementById("name").value.trim(),
-        email: document.getElementById("email").value.trim(),
-        source: "qr_github_pages",
-        created_at: new Date().toISOString()
+        nombre: document.getElementById("name").value.trim(),
+        email: document.getElementById("email").value.trim()
       };
 
-      if (!payload.cedula || !payload.name || !payload.email.includes("@")) {
-        statusMsg.textContent = "Revise cédula, nombre y correo.";
-        return;
-      }
-
-      const pending = JSON.parse(localStorage.getItem("jma_pending_customers") || "[]");
-      pending.push(payload);
-      localStorage.setItem("jma_pending_customers", JSON.stringify(pending));
-
-      if (!ENDPOINT_URL) {
-        statusMsg.textContent = "Guardado local de prueba. Falta configurar ENDPOINT_URL para sincronizar con la caja.";
-        return;
-      }
-
-      statusMsg.textContent = "Enviando registro...";
       try {
         const res = await fetch(ENDPOINT_URL, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal"
+          },
           body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error("HTTP " + res.status);
+
+        if (res.status === 409) {
+          msg.textContent = "Esa cédula ya está registrada.";
+          return;
+        }
+        if (!res.ok) {
+          const detail = await res.text();
+          throw new Error(`HTTP ${res.status}: ${detail}`);
+        }
+
+        msg.textContent = "Registro enviado. Ya se sincronizará con el POS.";
         form.reset();
-        statusMsg.textContent = "Registro enviado. Ya puede consultarse en caja.";
       } catch (err) {
-        statusMsg.textContent = "No se pudo enviar al servidor (" + err.message + ").";
+        msg.textContent = `No se pudo registrar (${err.message}).`;
+      } finally {
+        submitBtn.disabled = false;
       }
     });
   </script>
