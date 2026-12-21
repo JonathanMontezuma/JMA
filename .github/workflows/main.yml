@@ -38,12 +38,11 @@ jobs:
 
           src_main = Path("MainActivity.kt")
           dst_main = base / "java/com/jma/montezuma/pos/MainActivity.kt"
-          if src_main.exists() and not dst_main.exists():
+          if src_main.exists():
               shutil.copy2(src_main, dst_main)
 
           manifest = base / "AndroidManifest.xml"
-          if not manifest.exists():
-              manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.CAMERA" />
@@ -56,6 +55,7 @@ jobs:
                   android:label="JMA Montezuma"
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher_round"
+                  android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity
                       android:name=".MainActivity"
@@ -119,6 +119,31 @@ jobs:
               implementation("com.journeyapps:zxing-android-embedded:4.3.0")
           }
           """, encoding="utf-8")
+          PY
+
+      - name: Forzar permisos de red en todos los manifests
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+          ]
+          for p in Path(".").rglob("AndroidManifest.xml"):
+              if "build/intermediates" in str(p):
+                  continue
+              txt = p.read_text(encoding="utf-8")
+              changed = False
+              for perm in perms:
+                  name = perm.split('"')[1]
+                  if name not in txt:
+                      target = "<application" if "<application" in txt else "</manifest>"
+                      txt = txt.replace(target, f"    {perm}\n    {target}", 1)
+                      changed = True
+              if changed:
+                  p.write_text(txt, encoding="utf-8")
+              print("MANIFEST:", p)
+              print(p.read_text(encoding="utf-8"))
           PY
 
       - name: Localizar icono JMA Montezuma
@@ -212,6 +237,20 @@ jobs:
           else
             gradle assembleDebug --no-daemon
           fi
+
+      - name: Verificar manifest fusionado
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          merged = list(Path("app/build").rglob("AndroidManifest.xml"))
+          for m in merged:
+              txt = m.read_text(encoding="utf-8", errors="ignore")
+              if "INTERNET" in txt or "merged" in str(m):
+                  print("MERGED:", m)
+                  for line in txt.splitlines():
+                      if "permission" in line or "manifest" in line:
+                          print(" ", line)
+          PY
 
       - name: Subir APK como Artifact
         uses: actions/upload-artifact@v4
