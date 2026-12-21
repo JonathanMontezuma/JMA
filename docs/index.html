@@ -74,7 +74,7 @@
       <input id="cedula" name="cedula" type="text" required autocomplete="off" placeholder="Ej. 8-123-456" />
 
       <label for="name">Nombre y apellido</label>
-      <input id="name" name="name" type="text" required placeholder="Ej. Carmela Montezuma" />
+      <input id="name" name="name" type="text" required placeholder="Ingresa tu nombre" />
 
       <label for="email">Correo electrónico</label>
       <input id="email" name="email" type="email" required placeholder="correo@ejemplo.com" />
@@ -87,7 +87,7 @@
   <script>
     const SUPABASE_URL = "https://unyvcingpbhhrfukcuqz.supabase.co";
     const ENDPOINT_URL = `${SUPABASE_URL}/rest/v1/afiliados`;
-    const SUPABASE_PUBLISHABLE_KEY = "Sb_publishable_MI84KMNEQXq6vmzejaXBZw_oLsGua6F";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVueXZjaW5ncGJoaHJmdWtjdXF6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4MTkzMjcsImV4cCI6MjExMzM5NTMyN30.RPg3rGl68Bgz1jRogvAUwmPHt2-VCbPJ3gWD77MYzHQ";
 
     const form = document.getElementById("customerForm");
     const submitBtn = document.getElementById("submitBtn");
@@ -108,8 +108,8 @@
         const res = await fetch(ENDPOINT_URL, {
           method: "POST",
           headers: {
-            "apikey": SUPABASE_PUBLISHABLE_KEY,
-            "Authorization": `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
             "Content-Type": "application/json",
             "Prefer": "return=minimal"
           },
