@@ -2073,10 +2073,18 @@ class MainActivity : Activity() {
 
         receiptBitmap()?.let { bmp ->
             val (maxW, maxH) = receiptLogoSizePx()
-            val ratio = minOf(maxW.toFloat() / bmp.width.coerceAtLeast(1), maxH.toFloat() / bmp.height.coerceAtLeast(1))
-            val drawW = bmp.width * ratio; val drawH = bmp.height * ratio
-            val srcRect = Rect(0, 0, bmp.width, bmp.height)
-            canvas.drawBitmap(bmp, srcRect, RectF(centerX - drawW / 2f, y, centerX + drawW / 2f, y + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+            val safeW = bmp.width.coerceAtLeast(1).toFloat()
+            val safeH = bmp.height.coerceAtLeast(1).toFloat()
+            val scale = minOf(maxW.toFloat() / safeW, maxH.toFloat() / safeH)
+            val drawW = safeW * scale
+            val drawH = safeH * scale
+            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+            canvas.save()
+            canvas.translate(centerX - drawW / 2f, y)
+            canvas.scale(scale, scale)
+            canvas.drawBitmap(bmp, 0f, 0f, logoPaint)
+            canvas.restore()
             y += drawH + 14f
         }
 
@@ -2139,8 +2147,17 @@ class MainActivity : Activity() {
         val barcodeDigits = numericInvoiceBarcode(r.number, r.date)
         generateBarcodeBitmap(barcodeDigits, 440, 84)?.let { bBmp ->
             y += 12f
-            val srcBar = Rect(0, 0, bBmp.width, bBmp.height)
-            canvas.drawBitmap(bBmp, srcBar, RectF(centerX - 180f, y, centerX + 180f, y + 68f), null)
+            val targetW = 360f
+            val targetH = 68f
+            val scaleX = targetW / bBmp.width.coerceAtLeast(1).toFloat()
+            val scaleY = targetH / bBmp.height.coerceAtLeast(1).toFloat()
+            val barPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+            canvas.save()
+            canvas.translate(centerX - targetW / 2f, y)
+            canvas.scale(scaleX, scaleY)
+            canvas.drawBitmap(bBmp, 0f, 0f, barPaint)
+            canvas.restore()
             y += 82f
             canvas.drawText(barcodeDigits, centerX, y, subCenter)
         }
