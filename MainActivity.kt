@@ -825,7 +825,7 @@ class MainActivity : Activity() {
     private var invoiceFilterYear = ""
     private var invoiceFilterMonth = ""
     private var invoiceFilterDay = ""
-    private var scannerMode = "CAMERA" // CAMERA | BT_HID | BT_PHONE
+    private var scannerMode = "CAMERA"
     private var btConnectedDeviceName = ""
     private var btServerRunning = false
     private var btServerSocket: BluetoothServerSocket? = null
@@ -1729,23 +1729,10 @@ class MainActivity : Activity() {
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(0, -2, 0.44f).apply { rightMargin = dp(8f) } }
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        fun fillCategories() {
-            listBox.removeAllViews()
-            listBox.addView(TextView(this).apply { text = "Categorías"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(6f)) })
-            val allProds = db.products()
-            PRODUCT_CATEGORIES.forEach { cat ->
-                val count = allProds.count { it[10].equals(cat, ignoreCase = true) }
-                listBox.addView(Button(this).apply {
-                    text = "$cat ($count)"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    setTextColor(ink); background = roundBg(bgGray, 10f)
-                    setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
-                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) }
-                    setOnClickListener { selectedSalesCategory = cat; fillProductsInCategory(cat) }
-                })
-            }
-        }
+        lateinit var fillCategories: () -> Unit
+        lateinit var fillProductsInCategory: (String) -> Unit
 
-        fun fillProductsInCategory(cat: String) {
+        fillProductsInCategory = { cat ->
             listBox.removeAllViews()
             listBox.addView(Button(this).apply {
                 text = "← Categorías"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.rgb(254, 242, 242), 8f)
@@ -1769,6 +1756,22 @@ class MainActivity : Activity() {
                     setOnClickListener { addToCart(p[0].toLong()) }
                 })
                 listBox.addView(item)
+            }
+        }
+
+        fillCategories = {
+            listBox.removeAllViews()
+            listBox.addView(TextView(this).apply { text = "Categorías"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(6f)) })
+            val allProds = db.products()
+            PRODUCT_CATEGORIES.forEach { cat ->
+                val count = allProds.count { it[10].equals(cat, ignoreCase = true) }
+                listBox.addView(Button(this).apply {
+                    text = "$cat ($count)"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setTextColor(ink); background = roundBg(bgGray, 10f)
+                    setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) }
+                    setOnClickListener { selectedSalesCategory = cat; fillProductsInCategory(cat) }
+                })
             }
         }
 
