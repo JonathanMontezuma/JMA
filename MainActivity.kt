@@ -2078,13 +2078,13 @@ class MainActivity : Activity() {
             val scale = minOf(maxW.toFloat() / safeW, maxH.toFloat() / safeH)
             val drawW = safeW * scale
             val drawH = safeH * scale
+            val matrix = Matrix().apply {
+                postScale(scale, scale)
+                postTranslate(centerX - drawW / 2f, y)
+            }
             val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-            canvas.save()
-            canvas.translate(centerX - drawW / 2f, y)
-            canvas.scale(scale, scale)
-            canvas.drawBitmap(bmp, 0f, 0f, logoPaint)
-            canvas.restore()
+            canvas.drawBitmap(bmp, matrix, logoPaint)
             y += drawH + 14f
         }
 
@@ -2151,13 +2151,13 @@ class MainActivity : Activity() {
             val targetH = 68f
             val scaleX = targetW / bBmp.width.coerceAtLeast(1).toFloat()
             val scaleY = targetH / bBmp.height.coerceAtLeast(1).toFloat()
+            val matrix = Matrix().apply {
+                postScale(scaleX, scaleY)
+                postTranslate(centerX - targetW / 2f, y)
+            }
             val barPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-            canvas.save()
-            canvas.translate(centerX - targetW / 2f, y)
-            canvas.scale(scaleX, scaleY)
-            canvas.drawBitmap(bBmp, 0f, 0f, barPaint)
-            canvas.restore()
+            canvas.drawBitmap(bBmp, matrix, barPaint)
             y += 82f
             canvas.drawText(barcodeDigits, centerX, y, subCenter)
         }
