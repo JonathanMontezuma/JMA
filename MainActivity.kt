@@ -798,16 +798,22 @@ class MainActivity : Activity() {
         val cropSide = (baseSide / zoom).coerceAtMost(minOf(source.width, source.height).toFloat())
         val left = ((source.width - cropSide) / 2f).coerceAtLeast(0f)
         val top = ((source.height - cropSide) / 2f).coerceAtLeast(0f)
-        val srcRect = RectF(left, top, left + cropSide, top + cropSide)
+        val srcRect = Rect(
+            left.toInt(),
+            top.toInt(),
+            (left + cropSide).toInt(),
+            (top + cropSide).toInt()
+        )
 
         val square = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
         val sqCanvas = Canvas(square)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         sqCanvas.drawColor(backgroundColor)
         sqCanvas.drawBitmap(
             source,
             srcRect,
             RectF(0f, 0f, outSize.toFloat(), outSize.toFloat()),
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            paint
         )
 
         val result = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
@@ -817,7 +823,7 @@ class MainActivity : Activity() {
             addRoundRect(RectF(0f, 0f, outSize.toFloat(), outSize.toFloat()), radius, radius, Path.Direction.CW)
         }
         canvas.clipPath(clipPath)
-        canvas.drawBitmap(square, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(square, 0f, 0f, paint)
         square.recycle()
         return result
     }
