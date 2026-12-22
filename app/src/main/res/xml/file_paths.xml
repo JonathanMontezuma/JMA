@@ -3,4 +3,5 @@
     <files-path name="receipts" path="receipts/" />
     <files-path name="backups" path="backups/" />
     <cache-path name="cards" path="cards/" />
+    <cache-path name="receipts_cache" path="receipts/" />
 </paths>
