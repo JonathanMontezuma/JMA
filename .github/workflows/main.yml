@@ -68,7 +68,7 @@ jobs:
                   </activity>
                   <provider
                       android:name="androidx.core.content.FileProvider"
-                      android:authorities="${applicationId}.provider"
+                      android:authorities="${applicationId}.fileprovider"
                       android:exported="false"
                       android:grantUriPermissions="true">
                       <meta-data
@@ -81,8 +81,12 @@ jobs:
 
           file_paths = base / "res/xml/file_paths.xml"
           if not file_paths.exists():
-              file_paths.write_text("""<paths>
+              file_paths.write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
               <files-path name="receipts" path="receipts/" />
+              <files-path name="backups" path="backups/" />
+              <cache-path name="cards" path="cards/" />
+              <cache-path name="receipts_cache" path="receipts/" />
           </paths>
           """, encoding="utf-8")
 
@@ -233,9 +237,9 @@ jobs:
         run: |
           if [ -f "gradlew" ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug
+            ./gradlew assembleDebug --rerun-tasks
           else
-            gradle assembleDebug --no-daemon
+            gradle assembleDebug --no-daemon --rerun-tasks
           fi
 
       - name: Verificar manifest fusionado
@@ -245,10 +249,10 @@ jobs:
           merged = list(Path("app/build").rglob("AndroidManifest.xml"))
           for m in merged:
               txt = m.read_text(encoding="utf-8", errors="ignore")
-              if "INTERNET" in txt or "merged" in str(m):
+              if "INTERNET" in txt or "merged" in str(m) or "FileProvider" in txt:
                   print("MERGED:", m)
                   for line in txt.splitlines():
-                      if "permission" in line or "manifest" in line:
+                      if any(k in line for k in ("permission", "manifest", "provider", "authorities", "FILE_PROVIDER_PATHS")):
                           print(" ", line)
           PY
 
