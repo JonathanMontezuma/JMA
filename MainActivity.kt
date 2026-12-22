@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.database.sqlite.*
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
-import android.graphics.pdf.PdfDocument
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
@@ -22,6 +21,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -254,28 +254,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         })
     }
 
-    fun updateUserCredentials(id: Long, newUsername: String, newPin: String, newRole: String? = null) {
-        val cleanUser = newUsername.trim(); val cleanPin = newPin.trim()
-        require(cleanUser.matches(Regex("\\d{4}"))) { "El usuario debe tener 4 dígitos" }
-        require(cleanPin.matches(Regex("\\d{4}"))) { "La contraseña debe tener 4 dígitos" }
-        val d = writableDatabase; d.beginTransaction()
-        try {
-            val oldUser = d.rawQuery("SELECT username FROM users WHERE id=?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getString(0) else null } ?: throw IllegalArgumentException("Usuario no encontrado")
-            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            d.update("users", ContentValues().apply {
-                put("username", cleanUser); put("salt", salt.joinToString("") { b -> "%02x".format(b) }); put("password", hash(cleanPin, salt))
-                if (newRole != null) {
-                    val r = newRole.trim().uppercase(Locale.US); require(r == "ADMIN" || r == "SELLER"); put("role", r)
-                }
-            }, "id=?", arrayOf(id.toString()))
-            if (oldUser != cleanUser) {
-                val oldName = setting("seller_name_$oldUser", "")
-                if (oldName.isNotBlank()) { setSetting("seller_name_$cleanUser", oldName); d.delete("settings", "k=?", arrayOf("seller_name_$oldUser")) }
-            }
-            d.setTransactionSuccessful()
-        } finally { d.endTransaction() }
-    }
-
     fun staffUsers(): List<Array<String>> = readableDatabase.rawQuery("SELECT id,username,role,active FROM users ORDER BY role ASC, id DESC", null).use { c ->
         buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1), c.getString(2), c.getInt(3).toString())) }
     }
@@ -339,8 +317,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
             put("second_discount", secondDiscount); put("second_scope", secondScope)
         }, "id=?", arrayOf(id.toString()))
     }
-
-    fun deleteProduct(id: Long) = writableDatabase.execSQL("UPDATE products SET active=0 WHERE id=?", arrayOf(id))
 
     fun products(): List<Array<String>> = readableDatabase.rawQuery(
         "SELECT id,name,price,stock,barcode,tax,discount,weight,promo_buy,promo_pay,category,discount_scope,promo_scope,second_discount,second_scope,discount_days FROM products WHERE active=1 ORDER BY name", null
@@ -414,13 +390,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         } finally { d.endTransaction() }
     }
 
-    fun deleteCustomer(cedula: String) = writableDatabase.delete("customers", "cedula=?", arrayOf(cedula)).let { }
-
     fun customer(c: String): Array<String>? = readableDatabase.rawQuery("SELECT name,email,cedula FROM customers WHERE cedula=?", arrayOf(c.trim())).use {
         if (it.moveToFirst()) arrayOf(it.getString(0), it.getString(1), it.getString(2)) else null
     }
 
-    // --- Tarjetas de regalo ---
     fun createGiftCard(cedula: String, cardNumber: String, balance: Double, emailTemplate: String, actor: String): GiftCardRecord {
         val cleanCed = cedula.trim()
         val cust = customer(cleanCed) ?: throw IllegalArgumentException("El cliente no está afiliado; no se puede crear tarjeta")
@@ -447,9 +420,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         "SELECT id,card_number,cedula,customer_name,email,balance,email_template,created_at FROM gift_cards WHERE cedula=? ORDER BY id DESC",
         arrayOf(cedula.trim())
     ).use { c ->
-        buildList {
-            while (c.moveToNext()) add(GiftCardRecord(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getDouble(5), c.getString(6), c.getString(7)))
-        }
+        buildList { while (c.moveToNext()) add(GiftCardRecord(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getDouble(5), c.getString(6), c.getString(7))) }
     }
 
     fun giftCardByNumber(cardNumber: String): GiftCardRecord? = readableDatabase.rawQuery(
@@ -472,9 +443,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
             val current = giftCardByNumber(cardNumber) ?: throw IllegalArgumentException("Tarjeta no encontrada")
             val delta = newBalance - current.balance
             val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-            d.update("gift_cards", ContentValues().apply {
-                put("balance", newBalance); put("email_template", emailTemplate.trim())
-            }, "card_number=?", arrayOf(cardNumber))
+            d.update("gift_cards", ContentValues().apply { put("balance", newBalance); put("email_template", emailTemplate.trim()) }, "card_number=?", arrayOf(cardNumber))
             if (kotlin.math.abs(delta) > 0.0001) {
                 d.insertOrThrow("gift_card_movements", null, ContentValues().apply {
                     put("card_number", cardNumber); put("cedula", current.cedula); put("delta", delta)
@@ -489,11 +458,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
 
     fun deleteGiftCard(cardNumber: String) {
         val d = writableDatabase; d.beginTransaction()
-        try {
-            d.delete("gift_card_movements", "card_number=?", arrayOf(cardNumber))
-            d.delete("gift_cards", "card_number=?", arrayOf(cardNumber))
-            d.setTransactionSuccessful()
-        } finally { d.endTransaction() }
+        try { d.delete("gift_card_movements", "card_number=?", arrayOf(cardNumber)); d.delete("gift_cards", "card_number=?", arrayOf(cardNumber)); d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
 
     fun consumeGiftCard(cardNumber: String, amount: Double, actor: String, note: String) {
@@ -514,50 +479,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
     }
 
     fun customerDebt(cedula: String): Double = readableDatabase.rawQuery("SELECT COALESCE(SUM(total - paid), 0) FROM credit_items WHERE cedula=? AND status='PENDIENTE'", arrayOf(cedula)).use { it.moveToFirst(); it.getDouble(0) }
-
-    fun pendingCreditItems(cedula: String): List<Array<String>> = readableDatabase.rawQuery(
-        "SELECT id,product_name,qty,total,paid,date FROM credit_items WHERE cedula=? AND status='PENDIENTE' ORDER BY id ASC", arrayOf(cedula)
-    ).use { c -> buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1), c.getDouble(2).toString(), c.getDouble(3).toString(), c.getDouble(4).toString(), c.getString(5))) } }
-
-    fun payCreditAmount(cedula: String, customerName: String, email: String, actor: String, amountToPay: Double, cashReceived: Double, method: String): Receipt {
-        val d = writableDatabase; d.beginTransaction()
-        try {
-            val totalDebt = customerDebt(cedula)
-            require(totalDebt > 0.0) { "El cliente no tiene adeudo pendiente" }
-            require(amountToPay > 0.0 && amountToPay <= totalDebt + 0.009)
-            val isCash = method.uppercase(Locale.US) == "EFECTIVO"
-            val effectiveReceived = if (isCash) { require(cashReceived >= amountToPay - 0.009); cashReceived } else amountToPay
-            val changeDue = if (isCash) (effectiveReceived - amountToPay).coerceAtLeast(0.0) else 0.0
-            val payAll = kotlin.math.abs(amountToPay - totalDebt) <= 0.01 || amountToPay >= totalDebt
-            var remainingToApply = if (payAll) totalDebt else amountToPay
-            val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-            val lines = mutableListOf<CartLine>()
-            d.rawQuery("SELECT id,product_id,product_name,qty,total,paid FROM credit_items WHERE cedula=? AND status='PENDIENTE' ORDER BY id ASC", arrayOf(cedula)).use { c ->
-                while (c.moveToNext() && remainingToApply > 0.0001) {
-                    val itemId = c.getLong(0); val prodId = if (c.isNull(1)) 0L else c.getLong(1)
-                    val prodName = c.getString(2); val qty = c.getDouble(3); val itemTotal = c.getDouble(4); val itemPaid = c.getDouble(5)
-                    val itemPending = (itemTotal - itemPaid).coerceAtLeast(0.0)
-                    if (itemPending <= 0.0) continue
-                    val applied = minOf(itemPending, remainingToApply)
-                    val newPaid = itemPaid + applied
-                    val newStatus = if (itemTotal - newPaid <= 0.01) "PAGADO" else "PENDIENTE"
-                    d.execSQL("UPDATE credit_items SET paid=?, status=? WHERE id=?", arrayOf(if (newStatus == "PAGADO") itemTotal else newPaid, newStatus, itemId))
-                    lines.add(CartLine(prodId, prodName, qty, applied, 0.0, 0.0, description = if (payAll) "Cancelación deuda" else "Abono parcial"))
-                    remainingToApply -= applied
-                }
-            }
-            val appliedTotal = lines.sumOf { it.total }
-            val pendingAfter = customerDebt(cedula)
-            val number = "${if (payAll) "CAN" else "ABN"}-${SimpleDateFormat("yyyyMMddHHmmss", Locale.US).format(Date())}"
-            val id = d.insertOrThrow("sales", null, ContentValues().apply {
-                put("number", number); put("seller", actor); put("customer", customerName); put("cedula", cedula); put("email", email)
-                put("total", appliedTotal); put("method", if (payAll) "CANCELACION_$method" else "ABONO_$method")
-                put("received", effectiveReceived); put("change", changeDue); put("date", now); put("status", "OK")
-            })
-            d.setTransactionSuccessful()
-            return Receipt(id, number, actor, customerName, cedula, email, email.isNotBlank(), if (payAll) "CANCELACIÓN $method" else "ABONO $method", appliedTotal, 0.0, effectiveReceived, changeDue, pendingAfter, now, lines)
-        } finally { d.endTransaction() }
-    }
 
     fun saveSale(seller: String, cedula: String?, customer: String?, email: String?, cart: List<CartLine>, method: String, received: Double, change: Double, creditInitialPayment: Double = 0.0, giftCardNumber: String? = null, giftCardAmount: Double = 0.0): Receipt {
         val d = writableDatabase; d.beginTransaction()
@@ -644,24 +565,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         return Receipt(saleRow[0].toLong(), saleRow[1], saleRow[2], customer, ced, email, ced.isNotBlank() && !customer.equals("Consumidor final", true), saleRow[7], saleRow[6].toDoubleOrNull() ?: 0.0, 0.0, saleRow[8].toDoubleOrNull() ?: 0.0, saleRow[9].toDoubleOrNull() ?: 0.0, pending, saleRow[10], lines)
     }
 
-    fun deleteSale(id: Long) {
-        val d = writableDatabase; d.beginTransaction()
-        try { d.delete("sale_items", "sale_id=?", arrayOf(id.toString())); d.delete("sale_events", "sale_id=?", arrayOf(id.toString())); d.delete("sales", "id=?", arrayOf(id.toString())); d.setTransactionSuccessful() } finally { d.endTransaction() }
-    }
-
     fun findSaleForReturn(query: String): Triple<Long, String, List<CartLine>>? {
         val clean = query.trim().substringBefore("|").trim(); if (clean.isEmpty()) return null
         val saleRow = readableDatabase.rawQuery("SELECT id,number,seller,customer,cedula,email,total,method,date,status FROM sales WHERE number=? LIMIT 1", arrayOf(clean)).use { c ->
             if (!c.moveToFirst()) null else arrayOf(c.getLong(0).toString(), c.getString(1), c.getString(2), c.getString(3) ?: "Consumidor final", c.getString(4) ?: "", c.getString(5) ?: "", c.getDouble(6).toString(), c.getString(7), c.getString(8), c.getString(9))
-        } ?: readableDatabase.rawQuery("SELECT id,number,seller,customer,cedula,email,total,method,date,status FROM sales WHERE status='OK' ORDER BY id DESC LIMIT 100", null).use { c ->
-            var match: Array<String>? = null
-            while (c.moveToNext()) {
-                val num = c.getString(1) ?: ""; val dt = c.getString(8) ?: ""
-                if (numericInvoiceBarcode(num, dt) == clean.filter { it.isDigit() }) {
-                    match = arrayOf(c.getLong(0).toString(), num, c.getString(2), c.getString(3) ?: "Consumidor final", c.getString(4) ?: "", c.getString(5) ?: "", c.getDouble(6).toString(), c.getString(7), dt, c.getString(9)); break
-                }
-            }
-            match
         } ?: return null
         if (saleRow[9] != "OK") return null
         val saleId = saleRow[0].toLong()
@@ -726,26 +633,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         return readableDatabase.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(Array(9) { i -> c.getString(i) ?: "" }) } }
     }
 
-    fun reverseSale(id: Long, action: String, reason: String, actor: String) {
-        require(action == "ANULADA" || action == "DEVUELTA"); require(reason.isNotBlank())
-        val d = writableDatabase; d.beginTransaction()
-        try {
-            val status = d.rawQuery("SELECT status FROM sales WHERE id=?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
-            require(status == "OK")
-            val items = d.rawQuery("SELECT product_id,name,qty FROM sale_items WHERE sale_id=?", arrayOf(id.toString())).use { c -> buildList { while (c.moveToNext()) add(Triple(if (c.isNull(0)) -1L else c.getLong(0), c.getString(1), c.getDouble(2))) } }
-            val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-            items.forEach { item ->
-                if (item.first > 0) {
-                    d.execSQL("UPDATE products SET stock=stock+? WHERE id=?", arrayOf(item.third, item.first))
-                    d.insert("stock_movements", null, ContentValues().apply { put("product_id", item.first); put("product_name", item.second); put("delta", item.third); put("reason", "$action: $reason"); put("actor", actor); put("date", date) })
-                }
-            }
-            d.execSQL("UPDATE sales SET status=? WHERE id=?", arrayOf(action, id))
-            d.insertOrThrow("sale_events", null, ContentValues().apply { put("sale_id", id); put("action", action); put("reason", reason.trim()); put("actor", actor); put("date", date) })
-            d.setTransactionSuccessful()
-        } finally { d.endTransaction() }
-    }
-
     fun setting(k: String, default: String = "") = readableDatabase.rawQuery("SELECT v FROM settings WHERE k=?", arrayOf(k)).use { if (it.moveToFirst()) it.getString(0) else default }
     fun setSetting(k: String, v: String) = writableDatabase.insertWithOnConflict("settings", null, ContentValues().apply { put("k", k); put("v", v) }, SQLiteDatabase.CONFLICT_REPLACE)
 
@@ -783,16 +670,12 @@ class MainActivity : Activity() {
     private val muted = Color.rgb(107, 114, 128)
     private val reqCameraCode = 1001
     private val reqReceiptLogoCode = 2002
-    private val reqRestoreJsonCode = 2003
     private val reqAppIconCode = 2004
     private var username = ""
     private var role = ""
     private var activeTab = "Ventas"
     private var selectedSalesCategory: String? = null
     private var selectedInvoiceId: Long? = null
-    private var invoiceFilterYear = ""
-    private var invoiceFilterMonth = ""
-    private var invoiceFilterDay = ""
     private var scannerMode = "CAMERA"
     private var btConnectedDeviceName = ""
     private var btServerRunning = false
@@ -806,8 +689,6 @@ class MainActivity : Activity() {
     private var pendingCustomerSelectionAfterAffiliate = false
     private var scanPurpose = ""
     private var productBarcodeField: EditText? = null
-    private var returnSearchField: EditText? = null
-    private var onReturnBarcodeScanned: ((String) -> Unit)? = null
     private var pendingAppIconSourceUri: Uri? = null
     private var lastGiftCardBitmap: Bitmap? = null
     private var lastGiftCardRecord: GiftCardRecord? = null
@@ -861,7 +742,6 @@ class MainActivity : Activity() {
         runOnUiThread {
             when (scanPurpose) {
                 "PRODUCT_FORM", "PRODUCT" -> { playScanBeep(); productBarcodeField?.setText(clean); msg("Código escaneado: $clean") }
-                "RETURN_RECEIPT" -> { playScanBeep(); onReturnBarcodeScanned?.invoke(clean) }
                 else -> {
                     val foundId = db.findProduct(clean)
                     if (foundId != null) { playScanBeep(); addToCart(foundId); msg("Agregado por BT: $clean") }
@@ -978,7 +858,7 @@ class MainActivity : Activity() {
                 onSelected?.invoke()
                 renderApp()
             }
-            .setNeutralButton("Actualizar búsqueda") { _, _ ->
+            .setNeutralButton("Buscar impresoras") { _, _ ->
                 try { adapter.cancelDiscovery() } catch (_: Exception) { }
                 try { unregisterReceiver(receiver) } catch (_: Exception) { }
                 foundMap.forEach { (addr, n) -> if (items.none { it.second == addr }) items.add("$n [Detectada]" to addr) }
@@ -1017,9 +897,9 @@ class MainActivity : Activity() {
                         append("Metodo: ").append(r.method).append("\n\n\n")
                     }
                     socket.outputStream.use { out ->
-                        out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
+                        out.write(byteArrayOf(0x1B, 0x40))
                         out.write(sb.toString().toByteArray(Charsets.UTF_8))
-                        out.write(byteArrayOf(0x1D, 0x56, 0x41, 0x00)) // cut
+                        out.write(byteArrayOf(0x1D, 0x56, 0x41, 0x00))
                         out.flush()
                     }
                     socket.close()
@@ -1101,10 +981,6 @@ class MainActivity : Activity() {
 
     private fun roundBg(color: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radiusDp).toFloat(); if (stroke != null) setStroke(dp(1.5f), stroke)
-    }
-
-    private fun cellBg(bgColor: Int = Color.WHITE, borderColor: Int = Color.rgb(209, 213, 219)) = GradientDrawable().apply {
-        setColor(bgColor); setStroke(dp(1f), borderColor)
     }
 
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
@@ -1250,19 +1126,6 @@ class MainActivity : Activity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try { startActivity(Intent.createChooser(intent, "Enviar tarjeta PNG")) } catch (_: Exception) { msg("No se pudo abrir correo") }
-    }
-
-    private fun generateBarcodeBitmap(content: String, widthPx: Int = 520, heightPx: Int = 110): Bitmap? = try {
-        val matrix = MultiFormatWriter().encode(content, BarcodeFormat.CODE_128, widthPx, heightPx)
-        Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888).apply {
-            for (x in 0 until widthPx) for (y in 0 until heightPx) setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
-        }
-    } catch (_: Exception) { null }
-
-    private fun fmtInvoiceMoney(v: Double): String {
-        val cur = db.setting("currency_symbol", "B/.").trim()
-        val formatted = String.format(Locale.US, "%.2f", v).replace('.', ',')
-        return if (cur.equals("USD", true) || cur == "$") "$$formatted" else "$cur$formatted"
     }
 
     private fun sellerNameOnly(rawSeller: String): String {
@@ -1534,7 +1397,14 @@ class MainActivity : Activity() {
         val statusTv = TextView(this).apply { text = "Verifique un afiliado por cédula para habilitar la tarjeta"; textSize = 12.5f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(6f)) }
         var verifiedCust: Array<String>? = null
 
-        val suffixInp = EditText(this).apply { hint = "Últimos 5 dígitos (721 + 5 dígitos)"; inputType = InputType.TYPE_CLASS_NUMBER; maxLength = 5; isEnabled = false; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
+        val suffixInp = EditText(this).apply {
+            hint = "Últimos 5 dígitos (721 + 5 dígitos)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(5))
+            isEnabled = false
+            background = roundBg(bgGray, 10f)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        }
         val amountInp = EditText(this).apply { hint = "Monto estimado USD (editable)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; isEnabled = false; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
         val tplInp = EditText(this).apply { hint = "Plantilla correo/SMS para envío de tarjeta"; setText("Hola {cliente}, su tarjeta de regalo #{tarjeta} tiene disponible {saldo}."); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
 
@@ -1902,8 +1772,7 @@ class MainActivity : Activity() {
     private fun renderReportsTab(body: LinearLayout) {
         body.addView(TextView(this).apply { text = "Informes"; textSize = 22f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val out = TextView(this).apply { text = db.reportForDates(today, today); setTextColor(ink); setPadding(0, dp(10f), 0, dp(10f)) }
-        body.addView(out)
+        body.addView(TextView(this).apply { text = db.reportForDates(today, today); setTextColor(ink); setPadding(0, dp(10f), 0, dp(10f)) })
     }
 
     private fun renderMoreTab(body: LinearLayout) {
