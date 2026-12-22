@@ -833,6 +833,8 @@ class MainActivity : Activity() {
     private var btServerSocket: BluetoothServerSocket? = null; private var btClientSocket: BluetoothSocket? = null
     private val btStopFlag = AtomicBoolean(false); private val btExecutor = Executors.newSingleThreadExecutor()
     private val cart = mutableListOf<CartLine>()
+    private var salesLeftScrollY = 0
+    private var salesRightScrollY = 0
     private var selectedCustomer: Array<String>? = null; private var selectedCedula: String? = null
     private var pendingCustomerSelectionAfterAffiliate = false; private var scanPurpose = ""
     private var productBarcodeField: EditText? = null; private var returnSearchField: EditText? = null
@@ -1163,7 +1165,7 @@ class MainActivity : Activity() {
         val sellerLabel = sellerNameOnly(sellerDisplay()).let { clean -> if (clean.equals("Administrador", ignoreCase = true) && role == "ADMIN") "Administrador ($username)" else sellerDisplay() }
         midHdr.addView(TextView(this).apply { text = if (!bizName.equals("JMA Montezuma", ignoreCase = true)) "$bizName · $sellerLabel" else "Usuario: $sellerLabel"; textSize = 11f; setTextColor(Color.rgb(255, 232, 236)); maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         header.addView(midHdr)
-        header.addView(Button(this).apply { text = "Cerrar sesión"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE); background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 200, 208)); layoutParams = LinearLayout.LayoutParams(-2, dp(36f)); setOnClickListener { stopBluetoothScanner(); cart.clear(); selectedCustomer = null; selectedCedula = null; selectedSalesCategory = null; selectedInvoiceId = null; username = ""; role = ""; login() } })
+        header.addView(Button(this).apply { text = "Cerrar sesión"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE); background = roundBg(Color.TRANSPARENT, 8f, Color.rgb(255, 200, 208)); layoutParams = LinearLayout.LayoutParams(-2, dp(36f)); setOnClickListener { stopBluetoothScanner(); cart.clear(); salesLeftScrollY = 0; salesRightScrollY = 0; selectedCustomer = null; selectedCedula = null; selectedSalesCategory = null; selectedInvoiceId = null; username = ""; role = ""; login() } })
         shell.addView(header)
 
         val tabs = listOf("Ventas", "Artículos", "Clientes", "Informes")
@@ -1178,19 +1180,25 @@ class MainActivity : Activity() {
         }
         shell.addView(tabRow)
 
-        val bodySc = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f); isFillViewport = true }
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14f), dp(14f), dp(14f), dp(24f)) }
-        bodySc.addView(body); shell.addView(bodySc)
         val footer = TextView(this).apply { text = "JMA Montezuma · Sistema local"; textSize = 11f; gravity = Gravity.CENTER; setTextColor(muted); setPadding(0, dp(6f), 0, dp(10f)) }
-        shell.addView(footer)
 
-        when (activeTab) {
-            "Inicio" -> renderHomeTab(body); "Personal" -> renderStaffTab(body); "Ventas" -> renderSalesTab(body)
-            "Artículos" -> renderProductsTab(body); "Clientes" -> renderCustomersTab(body); "Informes" -> renderReportsTab(body)
-            "Factura" -> renderInvoicesTab(body); "Devolucionado" -> renderReturnsTab(body)
-            "Crear tarjeta" -> renderCreateGiftCardTab(body); "Tarjeta del clientes" -> renderGiftCardsManagerTab(body); "Consultar tarjeta" -> renderGiftCardLookupTab(body)
-            else -> renderMoreTab(body)
+        if (activeTab == "Ventas") {
+            val salesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, 0, 1f); setPadding(dp(14f), dp(14f), dp(14f), dp(8f)) }
+            renderSalesTab(salesContainer)
+            shell.addView(salesContainer)
+        } else {
+            val bodySc = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f); isFillViewport = true }
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14f), dp(14f), dp(14f), dp(24f)) }
+            bodySc.addView(body); shell.addView(bodySc)
+            when (activeTab) {
+                "Inicio" -> renderHomeTab(body); "Personal" -> renderStaffTab(body)
+                "Artículos" -> renderProductsTab(body); "Clientes" -> renderCustomersTab(body); "Informes" -> renderReportsTab(body)
+                "Factura" -> renderInvoicesTab(body); "Devolucionado" -> renderReturnsTab(body)
+                "Crear tarjeta" -> renderCreateGiftCardTab(body); "Tarjeta del clientes" -> renderGiftCardsManagerTab(body); "Consultar tarjeta" -> renderGiftCardLookupTab(body)
+                else -> renderMoreTab(body)
+            }
         }
+        shell.addView(footer)
         setContentView(shell); bindSafeInsets(shell, header, footer, baseTopPad = 12)
     }
 
@@ -1268,10 +1276,12 @@ class MainActivity : Activity() {
             body.addView(btBanner)
         }
 
-        val split = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(0, -2, 0.44f).apply { rightMargin = dp(8f) } }
+        val split = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
 
-        // Campo de búsqueda por número de barra arriba de categorías
+        val leftScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -1, 0.44f).apply { rightMargin = dp(8f) }; isFillViewport = false }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2) }
+        leftScroll.addView(left)
+
         val barcodeSearchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) } }
         val barcodeSearchInp = EditText(this).apply { hint = "Buscar barra..."; inputType = InputType.TYPE_CLASS_NUMBER; textSize = 12.5f; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(7f), dp(8f), dp(7f)); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4f) } }
         val barcodeSearchBtn = Button(this).apply {
@@ -1309,13 +1319,15 @@ class MainActivity : Activity() {
             listBox.removeAllViews(); listBox.addView(TextView(this).apply { text = "Categorías"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(6f)) })
             val allProds = db.products()
             PRODUCT_CATEGORIES.forEach { cat -> val count = allProds.count { it[10].equals(cat, ignoreCase = true) }; listBox.addView(Button(this).apply { text = "$cat ($count)"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL; setTextColor(ink); background = roundBg(bgGray, 10f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) }; setOnClickListener { selectedSalesCategory = cat; fillProductsInCategory(cat) } }) }
-            // Al final de todas las categorías: Producto instantáneo
             listBox.addView(Button(this).apply { text = "+ Producto instantáneo"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL; setTextColor(redPure); background = roundBg(Color.rgb(254, 242, 242), 10f, redPure); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) }; setOnClickListener { showInstantProductDialog() } })
         }
         if (selectedSalesCategory == null) fillCategories() else fillProductsInCategory(selectedSalesCategory!!)
-        left.addView(listBox); split.addView(left)
+        left.addView(listBox); split.addView(leftScroll)
 
-        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(12f), dp(12f), dp(12f), dp(12f)); layoutParams = LinearLayout.LayoutParams(0, -2, 0.56f) }
+        val rightScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -1, 0.56f); isFillViewport = false; isFocusableInTouchMode = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(12f), dp(12f), dp(12f), dp(12f)); layoutParams = LinearLayout.LayoutParams(-1, -2) }
+        rightScroll.addView(right)
+
         right.addView(TextView(this).apply { text = "Caja"; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val custInput = EditText(this).apply { hint = "Cédula afiliado (opcional)"; setText(selectedCedula ?: ""); setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(8f), dp(8f), dp(8f)) }
         right.addView(custInput)
@@ -1339,6 +1351,11 @@ class MainActivity : Activity() {
         val appliedCart = evaluateCartLines(cart, isAffiliate, minDiscThreshold)
         val cartBaseSum = cart.sumOf { (it.qty * it.price).coerceAtLeast(0.0) }
 
+        fun captureSalesScroll() {
+            salesLeftScrollY = leftScroll.scrollY
+            salesRightScrollY = rightScroll.scrollY
+        }
+
         cart.forEachIndexed { idx, line ->
             val effectiveLine = appliedCart[idx]
             val otherItemsEstimate = (cartBaseSum - (line.qty * line.price)).coerceAtLeast(0.0)
@@ -1351,9 +1368,9 @@ class MainActivity : Activity() {
             infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr = ${money(effectiveLine.total)}$statusNote"; textSize = 12f; setTextColor(muted) })
             itemRow.addView(infoCol)
             fun miniBtn(label: String, bg: Int, fg: Int, marginEnd: Float, onClick: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; textSize = 14f; setTextColor(fg); background = roundBg(bg, 10f); setPadding(0, 0, 0, 0); minimumWidth = 0; minWidth = 0; layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { if (marginEnd > 0f) rightMargin = dp(marginEnd) }; setOnClickListener { onClick() } }
-            itemRow.addView(miniBtn("-", bgGray, ink, 4f) { val c = cart[idx]; if (c.qty - 1.0 <= 0.0) cart.removeAt(idx) else cart[idx] = c.copy(qty = c.qty - 1.0); renderApp() })
-            itemRow.addView(miniBtn("+", bgGray, ink, 4f) { cart[idx] = cart[idx].copy(qty = cart[idx].qty + 1.0); renderApp() })
-            itemRow.addView(miniBtn("×", Color.rgb(254, 242, 242), redPure, 0f) { cart.removeAt(idx); renderApp() })
+            itemRow.addView(miniBtn("-", bgGray, ink, 4f) { captureSalesScroll(); val c = cart[idx]; if (c.qty - 1.0 <= 0.0) cart.removeAt(idx) else cart[idx] = c.copy(qty = c.qty - 1.0); renderApp() })
+            itemRow.addView(miniBtn("+", bgGray, ink, 4f) { captureSalesScroll(); cart[idx] = cart[idx].copy(qty = cart[idx].qty + 1.0); renderApp() })
+            itemRow.addView(miniBtn("×", Color.rgb(254, 242, 242), redPure, 0f) { captureSalesScroll(); cart.removeAt(idx); renderApp() })
             right.addView(itemRow)
         }
 
@@ -1438,7 +1455,7 @@ class MainActivity : Activity() {
                     try {
                         val baseReceipt = db.saveSale(sellerDisplay(), selectedCedula, selectedCustomer!![0], selectedCustomer!![1], appliedCart, "TARJETA_REGALO", gCash, changeDue, 0.0, cardNum, gAmt)
                         val r = baseReceipt.copy(method = "TARJETA DE REGALO $cardNum (${money(gAmt)}) + Yappy ${money(gYappy)} + Efectivo ${money(gCash)}")
-                        cart.clear(); selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
+                        cart.clear(); salesLeftScrollY = 0; salesRightScrollY = 0; selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
                     } catch (e: Exception) { msg(e.message ?: "Error al cobrar con tarjeta") }
                     return@setOnClickListener
                 }
@@ -1452,7 +1469,7 @@ class MainActivity : Activity() {
                     try {
                         val baseReceipt = db.saveSale(sellerDisplay(), selectedCedula, selectedCustomer?.get(0), selectedCustomer?.get(1), appliedCart, "MIXTO", effectiveCash, changeDue, 0.0)
                         val r = baseReceipt.copy(method = "MIXTO (Yappy ${money(yappyAmt)} + Efectivo ${money(cashNeeded)})", received = effectiveCash, change = changeDue)
-                        cart.clear(); selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
+                        cart.clear(); salesLeftScrollY = 0; salesRightScrollY = 0; selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
                     } catch (e: Exception) { msg(e.message ?: "Error al cobrar") }
                     return@setOnClickListener
                 }
@@ -1461,11 +1478,16 @@ class MainActivity : Activity() {
                 if (m == "EFECTIVO" && rec < tot) { msg("Monto insuficiente"); return@setOnClickListener }
                 try {
                     val r = db.saveSale(sellerDisplay(), selectedCedula, selectedCustomer?.get(0), selectedCustomer?.get(1), appliedCart, m, rec, (rec - targetCash).coerceAtLeast(0.0), initPay)
-                    cart.clear(); selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
+                    cart.clear(); salesLeftScrollY = 0; salesRightScrollY = 0; selectedCustomer = null; selectedCedula = null; renderApp(); showReceiptDialog(r)
                 } catch (e: Exception) { msg(e.message ?: "Error al cobrar") }
             }
         })
-        split.addView(right); body.addView(split)
+        split.addView(rightScroll); body.addView(split)
+
+        val savedLeftY = salesLeftScrollY
+        val savedRightY = salesRightScrollY
+        leftScroll.post { leftScroll.scrollTo(0, savedLeftY) }
+        rightScroll.post { rightScroll.scrollTo(0, savedRightY) }
     }
 
     private fun showInstantProductDialog(prefillName: String = "") {
@@ -1996,20 +2018,42 @@ class MainActivity : Activity() {
         fun releaseCamera() { dialogOpen.set(false); torchOn = false; btnTorch.text = "Linterna: OFF"; try { camera?.setPreviewCallbackWithBuffer(null); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { } }
         fun rotateYuv90CW(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (x in 0 until w) for (y in 0 until h) this[x * h + (h - 1 - y)] = src[y * w + x] }
         fun mirrorYuvHorizontal(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (y in 0 until h) { val base = y * w; for (x in 0 until w) this[base + (w - 1 - x)] = src[base + x] } }
-        fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? { val source = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false); for (bin in listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))) synchronized(barcodeReader) { try { val txt = barcodeReader.decodeWithState(BinaryBitmap(bin))?.text?.trim(); if (!txt.isNullOrBlank()) return txt } catch (_: Exception) { } finally { barcodeReader.reset() } }; return null }
-        fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int): android.hardware.Camera.Size { val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f; return sizes.minByOrNull { sz -> kotlin.math.abs(sz.width.toFloat() / sz.height.toFloat() - targetRatio) * 1000f + kotlin.math.abs(sz.width - 1280) * 0.01f } ?: sizes.first() }
+        fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? {
+            val fullSource = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
+            val roiW = (w * 0.8f).toInt().coerceAtLeast(1); val roiH = (h * 0.55f).toInt().coerceAtLeast(1)
+            val roiX = ((w - roiW) / 2).coerceAtLeast(0); val roiY = ((h - roiH) / 2).coerceAtLeast(0)
+            val roiSource = PlanarYUVLuminanceSource(lum, w, h, roiX, roiY, roiW, roiH, false)
+            for (src in listOf(roiSource, fullSource)) {
+                for (bin in listOf(HybridBinarizer(src), GlobalHistogramBinarizer(src))) {
+                    synchronized(barcodeReader) {
+                        try { val txt = barcodeReader.decodeWithState(BinaryBitmap(bin))?.text?.trim(); if (!txt.isNullOrBlank()) return txt }
+                        catch (_: Exception) { } finally { barcodeReader.reset() }
+                    }
+                }
+            }
+            return null
+        }
+        fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int, front: Boolean): android.hardware.Camera.Size {
+            val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f
+            val preferredW = if (front) 800 else 1280
+            return sizes.minByOrNull { sz -> kotlin.math.abs(sz.width.toFloat() / sz.height.toFloat() - targetRatio) * 1000f + kotlin.math.abs(sz.width - preferredW) * 0.01f } ?: sizes.first()
+        }
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera(); dialogOpen.set(true); isDecoding.set(false)
             try {
                 val info = android.hardware.Camera.CameraInfo(); android.hardware.Camera.getCameraInfo(cameraId, info); val c = android.hardware.Camera.open(cameraId)
                 isFrontCamera = info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
                 c.setDisplayOrientation(if (isFrontCamera) (360 - (info.orientation % 360)) % 360 else (info.orientation + 360) % 360)
-                val params = c.parameters; val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1))
+                val params = c.parameters; val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1), isFrontCamera)
                 params.setPreviewSize(chosen.width, chosen.height); params.previewFormat = ImageFormat.NV21
-                if (!isFrontCamera && params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                val focusModes = params.supportedFocusModes.orEmpty()
+                when {
+                    focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                }
                 c.parameters = params; previewW = chosen.width; previewH = chosen.height; applyAspectTransform()
                 val supportsTorch = params.supportedFlashModes?.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH) == true; btnTorch.isEnabled = supportsTorch; btnTorch.alpha = if (supportsTorch) 1f else 0.45f
-                runOnUiThread { statusTv.text = if (isFrontCamera) "Cámara frontal (foco fijo): aleja un poco el código" else "Apunta al código de barras" }
+                runOnUiThread { statusTv.text = if (isFrontCamera) "Cámara frontal: aleja 20–35 cm con buena luz" else "Apunta al código de barras" }
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallbackWithBuffer { data, cam ->
                     if (!dialogOpen.get() || data == null || !isDecoding.compareAndSet(false, true)) return@setPreviewCallbackWithBuffer
@@ -2046,7 +2090,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == reqAppIconCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }; pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
         if (requestCode == reqReceiptLogoCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }; try { val localLogo = File(filesDir, "receipt_logo.png"); contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(localLogo).use { output -> input.copyTo(output) } }; db.setSetting("receipt_logo_path", localLogo.absolutePath); db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo guardado") } catch (_: Exception) { msg("No se pudo copiar el logotipo") }; renderApp(); return }
-        if (requestCode == reqRestoreJsonCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty(); if (content.contains("business")) msg("Respaldo leído (${content.length} caracteres)") else msg("Archivo JSON no reconocido") } catch (_: Exception) { msg("No se pudo leer el respaldo") }; return }
+        if (requestCode == reqRestoreJsonCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty(); if (content.isBlank()) { msg("El archivo de respaldo está vacío"); return }; msg("Respaldo leído (${content.length} caracteres)") } catch (_: Exception) { msg("No se pudo leer el respaldo JSON") }; return }
         super.onActivityResult(requestCode, resultCode, data)
     }
 }
