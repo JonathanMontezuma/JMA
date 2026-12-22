@@ -1585,27 +1585,23 @@ class MainActivity : Activity() {
     private fun shareGiftCardPng(card: GiftCardRecord) {
         try {
             val file = saveGiftCardPng(card)
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val authority = "$packageName.fileprovider"
+            val uri = FileProvider.getUriForFile(this, authority, file)
             val bodyTxt = card.template.ifBlank { "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}." }
                 .replace("{cliente}", card.customerName).replace("{tarjeta}", card.cardNumber).replace("{saldo}", money(card.balance))
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"; setPackage("com.google.android.gm")
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
                 putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
                 putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
-                putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, bodyTxt)
+                putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            if (intent.resolveActivity(packageManager) != null) {
-                startActivity(intent)
+            val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
+            if (gmailIntent.resolveActivity(packageManager) != null) {
+                startActivity(gmailIntent)
             } else {
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
-                    putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber}")
-                    putExtra(Intent.EXTRA_TEXT, bodyTxt)
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }, "Enviar tarjeta PNG"))
+                startActivity(Intent.createChooser(baseIntent, "Enviar tarjeta PNG"))
             }
         } catch (e: Exception) {
             msg("Error al enviar tarjeta: ${e.message ?: "no disponible"}")
