@@ -1469,10 +1469,43 @@ class MainActivity : Activity() {
                 val detailCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12f) } }
                 detailCard.addView(TextView(this).apply { text = "Factura ${receipt.number}\nFecha: ${receipt.date}\nCliente: ${receipt.customer}\nMétodo: ${receipt.method}\nTotal: ${money(receipt.total)}"; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
                 receipt.lines.forEach { l -> detailCard.addView(TextView(this).apply { text = "• ${l.name} x${l.qty.toInt()} = ${money(l.total)}"; textSize = 13f; setTextColor(muted); setPadding(0, dp(3f), 0, 0) }) }
-                val pdfFile = makePdf(receipt)
+                val pdfFile = try {
+                    makePdf(receipt)
+                } catch (e: Exception) {
+                    msg("Error al generar PDF: ${e.message ?: "no disponible"}")
+                    null
+                }
                 val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) } }
                 row1.addView(Button(this).apply { text = "1. Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { printThermal58mm(receipt) } })
-                row1.addView(Button(this).apply { text = "2. Correo"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 10f, redPure); layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { if (receipt.email.isNotBlank()) sendReceiptToGmail(pdfFile, receipt.email, receipt) else { val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }; AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(pdfFile, dest, receipt) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show() } } })
+                row1.addView(Button(this).apply {
+                    text = "2. Correo"
+                    isAllCaps = false
+                    setTextColor(redPure)
+                    background = roundBg(Color.WHITE, 10f, redPure)
+                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                    setOnClickListener {
+                        val targetPdf = pdfFile ?: try {
+                            makePdf(receipt)
+                        } catch (e: Exception) {
+                            msg("Error al generar PDF: ${e.message ?: "no disponible"}")
+                            return@setOnClickListener
+                        }
+                        if (receipt.email.isNotBlank()) {
+                            sendReceiptToGmail(targetPdf, receipt.email, receipt)
+                        } else {
+                            val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Consumidor final · Correo")
+                                .setView(mailInp)
+                                .setPositiveButton("Enviar") { _, _ ->
+                                    val dest = mailInp.text.toString().trim()
+                                    if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, receipt) else msg("Ingrese un correo válido")
+                                }
+                                .setNegativeButton("Cancelar", null)
+                                .show()
+                        }
+                    }
+                })
                 detailCard.addView(row1)
                 val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
                 row2.addView(Button(this).apply { text = "3. Devolución"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { adminCredentialsGate("Autorizar devolución") { showEditableReturnDialog(receipt.id, "${receipt.number} · ${receipt.date} · ${receipt.customer}", receipt.lines) } } })
@@ -1585,23 +1618,44 @@ class MainActivity : Activity() {
     private fun shareGiftCardPng(card: GiftCardRecord) {
         try {
             val file = saveGiftCardPng(card)
+            if (!file.exists()) {
+                msg("No se pudo generar el PNG de la tarjeta")
+                return
+            }
             val authority = "$packageName.fileprovider"
             val uri = FileProvider.getUriForFile(this, authority, file)
-            val bodyTxt = card.template.ifBlank { "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}." }
-                .replace("{cliente}", card.customerName).replace("{tarjeta}", card.cardNumber).replace("{saldo}", money(card.balance))
+            val bodyTxt = card.template.ifBlank {
+                "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}."
+            }
+                .replace("{cliente}", card.customerName)
+                .replace("{tarjeta}", card.cardNumber)
+                .replace("{saldo}", money(card.balance))
+
+            val cleanEmail = card.customerEmail.trim()
             val baseIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
-                putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
+                if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
                 putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
                 putExtra(Intent.EXTRA_TEXT, bodyTxt)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+
             val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
-            if (gmailIntent.resolveActivity(packageManager) != null) {
-                startActivity(gmailIntent)
-            } else {
-                startActivity(Intent.createChooser(baseIntent, "Enviar tarjeta PNG"))
+            try {
+                if (gmailIntent.resolveActivity(packageManager) != null) {
+                    grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(gmailIntent)
+                } else {
+                    startActivity(Intent.createChooser(baseIntent, "Enviar tarjeta PNG"))
+                }
+            } catch (_: Exception) {
+                val fallback = Intent(Intent.ACTION_SENDTO).apply {
+                    data = Uri.parse("mailto:${Uri.encode(cleanEmail)}")
+                    putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
+                    putExtra(Intent.EXTRA_TEXT, bodyTxt)
+                }
+                startActivity(Intent.createChooser(fallback, "Enviar tarjeta PNG"))
             }
         } catch (e: Exception) {
             msg("Error al enviar tarjeta: ${e.message ?: "no disponible"}")
@@ -1933,7 +1987,13 @@ class MainActivity : Activity() {
     }
 
     private fun showReceiptDialog(r: Receipt) {
-        val file = makePdf(r); val hasAffiliate = r.isAffiliate && r.email.isNotBlank(); val sellerClean = sellerNameOnly(r.seller)
+        val file = try {
+            makePdf(r)
+        } catch (e: Exception) {
+            msg("Error al generar PDF: ${e.message ?: "no disponible"}")
+            null
+        }
+        val hasAffiliate = r.isAffiliate && r.email.isNotBlank(); val sellerClean = sellerNameOnly(r.seller)
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 22f); setPadding(dp(16f), dp(16f), dp(16f), dp(20f)); layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(12f); rightMargin = dp(12f) } }
@@ -1960,7 +2020,25 @@ class MainActivity : Activity() {
         generateBarcodeBitmap(barcodeDigits)?.let { bBmp -> col.addView(ImageView(this).apply { setImageBitmap(bBmp); scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(-1, dp(68f)) }); centerText(barcodeDigits, 12f, muted, bot = 10f) }
         val actionsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actionsRow.addView(Button(this).apply { text = "Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f).apply { rightMargin = dp(8f) }; setOnClickListener { printThermal58mm(r) } })
-        actionsRow.addView(Button(this).apply { text = "Enviar comprobante"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 12f, redPure); layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f); setOnClickListener { if (hasAffiliate) sendReceiptToGmail(file, r.email, r) else { val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }; AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(file, dest, r) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show() } } })
+        actionsRow.addView(Button(this).apply {
+            text = "Enviar comprobante"
+            isAllCaps = false
+            setTextColor(redPure)
+            background = roundBg(Color.WHITE, 12f, redPure)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f)
+            setOnClickListener {
+                val targetPdf = file ?: try {
+                    makePdf(r)
+                } catch (e: Exception) {
+                    msg("Error al generar PDF: ${e.message ?: "no disponible"}")
+                    return@setOnClickListener
+                }
+                if (hasAffiliate) sendReceiptToGmail(targetPdf, r.email, r) else {
+                    val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, r) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show()
+                }
+            }
+        })
         col.addView(actionsRow); root.addView(card); dialog.setContentView(root); dialog.show()
         window.decorView.post { printThermal58mm(r) }
     }
@@ -2010,10 +2088,47 @@ class MainActivity : Activity() {
     }
 
     private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
-        val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
-        val intent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; setPackage("com.google.android.gm"); putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim())); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        try { startActivity(intent) } catch (_: ActivityNotFoundException) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "message/rfc822"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim())); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
+        try {
+            if (!file.exists()) {
+                msg("No se encontró el PDF de la factura")
+                return
+            }
+            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.")
+                .replace("{cliente}", r.customer)
+                .replace("{numero}", r.number)
+                .replace("{total}", fmtInvoiceMoney(r.total))
+                .replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
+
+            val cleanEmail = email.trim()
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
+                putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
+                putExtra(Intent.EXTRA_TEXT, tpl)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
+            try {
+                if (gmailIntent.resolveActivity(packageManager) != null) {
+                    grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(gmailIntent)
+                } else {
+                    startActivity(Intent.createChooser(sendIntent, "Enviar comprobante"))
+                }
+            } catch (_: Exception) {
+                val fallback = Intent(Intent.ACTION_SENDTO).apply {
+                    data = Uri.parse("mailto:${Uri.encode(cleanEmail)}")
+                    putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
+                    putExtra(Intent.EXTRA_TEXT, tpl)
+                }
+                startActivity(Intent.createChooser(fallback, "Enviar comprobante"))
+            }
+        } catch (e: Exception) {
+            msg("Error al enviar correo: ${e.message ?: "no disponible"}")
+        }
     }
 
     private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; if (scannerMode != "CAMERA") { msg("Escáner Bluetooth activo"); return }; if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }; openVerticalScannerDialog() }
