@@ -35,11 +35,17 @@ jobs:
           (base / "java/com/jma/montezuma/pos").mkdir(parents=True, exist_ok=True)
           (base / "res/xml").mkdir(parents=True, exist_ok=True)
           (base / "res/values").mkdir(parents=True, exist_ok=True)
+          (base / "res/layout").mkdir(parents=True, exist_ok=True)
 
           src_main = Path("MainActivity.kt")
           dst_main = base / "java/com/jma/montezuma/pos/MainActivity.kt"
           if src_main.exists():
               shutil.copy2(src_main, dst_main)
+
+          src_helper = Path("InstantProductHelper.kt")
+          dst_helper = base / "java/com/jma/montezuma/pos/InstantProductHelper.kt"
+          if src_helper.exists():
+              shutil.copy2(src_helper, dst_helper)
 
           manifest = base / "AndroidManifest.xml"
           manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -88,6 +94,47 @@ jobs:
               <cache-path name="cards" path="cards/" />
               <cache-path name="receipts_cache" path="receipts/" />
           </paths>
+          """, encoding="utf-8")
+
+          dialog_xml = base / "res/layout/dialog_instant_product.xml"
+          if not dialog_xml.exists():
+              dialog_xml.write_text("""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="vertical"
+              android:padding="20dp">
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="Producto instantáneo (x c/u)"
+                  android:textSize="18sp"
+                  android:textStyle="bold" />
+
+              <EditText
+                  android:id="@+id/etInstantName"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="12dp"
+                  android:hint="Nombre del producto"
+                  android:inputType="textCapWords" />
+
+              <EditText
+                  android:id="@+id/etInstantPrice"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="10dp"
+                  android:hint="Precio del producto (x c/u)"
+                  android:inputType="numberDecimal" />
+
+              <Button
+                  android:id="@+id/btnAddInstantToCart"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="16dp"
+                  android:text="Añadir a caja" />
+          </LinearLayout>
           """, encoding="utf-8")
 
           settings = Path("settings.gradle.kts")
