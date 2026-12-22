@@ -112,7 +112,8 @@ data class CartLine(
     val promoScope: String = "AFILIADO",
     val secondDiscountPct: Double = 0.0,
     val secondScope: String = "AFILIADO",
-    val description: String = ""
+    val description: String = "",
+    val isInstant: Boolean = false
 ) {
     val paidQty: Double
         get() {
@@ -268,12 +269,8 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
             d.execSQL("ALTER TABLE sales ADD COLUMN cedula TEXT")
             d.execSQL("CREATE TABLE IF NOT EXISTS return_records(id INTEGER PRIMARY KEY AUTOINCREMENT, original_number TEXT NOT NULL, return_number TEXT NOT NULL, seller TEXT NOT NULL, customer TEXT NOT NULL, refunded_cash REAL NOT NULL, new_total REAL NOT NULL, items_summary TEXT NOT NULL, date TEXT NOT NULL)")
         }
-        if (old < 10) {
-            d.execSQL("ALTER TABLE products ADD COLUMN discount_days TEXT NOT NULL DEFAULT ''")
-        }
-        if (old < 11) {
-            createGiftCardTables(d)
-        }
+        if (old < 10) d.execSQL("ALTER TABLE products ADD COLUMN discount_days TEXT NOT NULL DEFAULT ''")
+        if (old < 11) createGiftCardTables(d)
         if (old < 12) {
             d.execSQL("ALTER TABLE products ADD COLUMN min_discount_amount REAL NOT NULL DEFAULT 0")
             d.execSQL("ALTER TABLE products ADD COLUMN min_discount_scope TEXT NOT NULL DEFAULT 'AFILIADO'")
@@ -477,7 +474,6 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
         if (it.moveToFirst()) arrayOf(it.getString(0), it.getString(1), it.getString(2)) else null
     }
 
-    // --- Tarjetas de regalo ---
     fun createGiftCard(cedula: String, suffix5: String, balance: Double, template: String, actor: String): GiftCardRecord {
         val cust = customer(cedula) ?: throw IllegalArgumentException("El cliente no está afiliado; no se puede crear tarjeta de regalo")
         val cleanSuffix = suffix5.trim()
@@ -609,6 +605,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
         try {
             if (method == "CREDITO") require(!cedula.isNullOrBlank() && !customer.isNullOrBlank())
             for (line in cart) {
+                if (line.isInstant) continue
                 val stock = d.rawQuery("SELECT stock FROM products WHERE id=?", arrayOf(line.id.toString())).use { if (it.moveToFirst()) it.getDouble(0) else -1.0 }
                 require(stock >= line.qty) { "Existencia insuficiente: ${line.name}" }
             }
@@ -641,18 +638,24 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
             var remainingInitialPay = clampedInitialPay
             linesApplied.forEach { line ->
                 d.insertOrThrow("sale_items", null, ContentValues().apply {
-                    put("sale_id", id); put("product_id", line.id); put("name", line.name); put("qty", line.qty)
+                    put("sale_id", id)
+                    if (line.isInstant) putNull("product_id") else put("product_id", line.id)
+                    put("name", line.name); put("qty", line.qty)
                     put("price", line.price); put("tax", line.tax); put("discount", line.discount); put("line_total", line.total)
                 })
-                d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
+                if (!line.isInstant) {
+                    d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
+                }
                 if (method == "CREDITO" && cedula != null && customer != null) {
                     val paidForItem = minOf(line.total, remainingInitialPay)
                     remainingInitialPay = (remainingInitialPay - paidForItem).coerceAtLeast(0.0)
                     val statusItem = if (line.total - paidForItem <= 0.01) "PAGADO" else "PENDIENTE"
                     d.insertOrThrow("credit_items", null, ContentValues().apply {
-                        put("cedula", cedula); put("customer_name", customer); put("product_id", line.id); put("product_name", line.name)
-                        put("qty", line.qty); put("unit_price", line.price); put("tax", line.tax); put("discount", line.discount)
-                        put("total", line.total); put("paid", paidForItem); put("date", dateStr); put("status", statusItem)
+                        put("cedula", cedula); put("customer_name", customer)
+                        if (line.isInstant) putNull("product_id") else put("product_id", line.id)
+                        put("product_name", line.name); put("qty", line.qty); put("unit_price", line.price)
+                        put("tax", line.tax); put("discount", line.discount); put("total", line.total)
+                        put("paid", paidForItem); put("date", dateStr); put("status", statusItem)
                     })
                 }
             }
@@ -676,9 +679,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
         val lines = readableDatabase.rawQuery("SELECT product_id,name,qty,price,tax,discount,line_total FROM sale_items WHERE sale_id=? ORDER BY id ASC", arrayOf(saleId.toString())).use { c ->
             buildList {
                 while (c.moveToNext()) {
-                    val pid = if (c.isNull(0)) 0L else c.getLong(0); val name = c.getString(1); val qty = c.getDouble(2)
+                    val isInst = c.isNull(0); val pid = if (isInst) -c.getLong(0) else c.getLong(0)
+                    val name = c.getString(1); val qty = c.getDouble(2)
                     val price = c.getDouble(3); val tax = c.getDouble(4); val disc = c.getDouble(5)
-                    add(CartLine(pid, name, qty, price, tax, disc, discountScope = "GENERAL", description = if (disc > 0.0) "Desc. ${disc.toInt()}%" else "Estándar"))
+                    add(CartLine(pid, name, qty, price, tax, disc, discountScope = "GENERAL", description = if (isInst) "Instantáneo" else if (disc > 0.0) "Desc. ${disc.toInt()}%" else "Estándar", isInstant = isInst))
                 }
             }
         }
@@ -707,7 +711,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
         if (saleRow[9] != "OK") return null
         val saleId = saleRow[0].toLong()
         val items = readableDatabase.rawQuery("SELECT product_id,name,qty,price,tax,discount FROM sale_items WHERE sale_id=?", arrayOf(saleId.toString())).use { c ->
-            buildList { while (c.moveToNext()) add(CartLine(if (c.isNull(0)) 0L else c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3), c.getDouble(4), c.getDouble(5), description = "Artículo facturado")) }
+            buildList { while (c.moveToNext()) add(CartLine(if (c.isNull(0)) 0L else c.getLong(0), c.getString(1), c.getDouble(2), c.getDouble(3), c.getDouble(4), c.getDouble(5), description = "Artículo facturado", isInstant = c.isNull(0))) }
         }
         return Triple(saleId, "${saleRow[1]} · ${saleRow[8]} · Cliente: ${saleRow[3]} · Pagado: ${money(saleRow[6].toDouble())}", items)
     }
@@ -722,7 +726,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
             val origItems = d.rawQuery("SELECT product_id,name,qty FROM sale_items WHERE sale_id=?", arrayOf(originalSaleId.toString())).use { c -> buildList { while (c.moveToNext()) add(Triple(if (c.isNull(0)) 0L else c.getLong(0), c.getString(1), c.getDouble(2))) } }
             val returnedSummary = mutableListOf<String>()
             origItems.forEach { (pid, name, origQty) ->
-                val keptQty = remainingLines.filter { it.id == pid && it.name == name }.sumOf { it.qty }
+                val keptQty = remainingLines.filter { !it.isInstant && it.id == pid && it.name == name }.sumOf { it.qty }
                 val diff = (origQty - keptQty).coerceAtLeast(0.0)
                 if (diff > 0.0 && pid > 0L) { d.execSQL("UPDATE products SET stock=stock+? WHERE id=?", arrayOf(diff, pid)); returnedSummary.add("$name x${diff.toInt()}") }
             }
@@ -735,7 +739,9 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
             })
             remainingLines.forEach { line ->
                 d.insertOrThrow("sale_items", null, ContentValues().apply {
-                    put("sale_id", newId); put("product_id", line.id); put("name", line.name); put("qty", line.qty)
+                    put("sale_id", newId)
+                    if (line.isInstant) putNull("product_id") else put("product_id", line.id)
+                    put("name", line.name); put("qty", line.qty)
                     put("price", line.price); put("tax", line.tax); put("discount", line.discount); put("line_total", line.total)
                 })
             }
@@ -1264,6 +1270,23 @@ class MainActivity : Activity() {
 
         val split = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(0, -2, 0.44f).apply { rightMargin = dp(8f) } }
+
+        // Campo de búsqueda por número de barra arriba de categorías
+        val barcodeSearchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) } }
+        val barcodeSearchInp = EditText(this).apply { hint = "Buscar barra..."; inputType = InputType.TYPE_CLASS_NUMBER; textSize = 12.5f; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(7f), dp(8f), dp(7f)); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4f) } }
+        val barcodeSearchBtn = Button(this).apply {
+            text = "Ir"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE); background = roundBg(redBright, 8f); minimumWidth = 0; minWidth = 0; setPadding(dp(10f), 0, dp(10f), 0); layoutParams = LinearLayout.LayoutParams(-2, dp(36f))
+            setOnClickListener {
+                val code = barcodeSearchInp.text?.toString()?.trim().orEmpty()
+                if (code.isEmpty()) { msg("Ingrese un número de barra"); return@setOnClickListener }
+                val foundId = db.findProduct(code)
+                if (foundId != null) { barcodeSearchInp.text.clear(); addToCart(foundId) }
+                else AlertDialog.Builder(this@MainActivity).setTitle("No está en inventario").setMessage("¿Desea agregar \"$code\" como producto instantáneo solo para esta caja?").setPositiveButton("Producto instantáneo") { _, _ -> showInstantProductDialog(code) }.setNegativeButton("Cancelar", null).show()
+            }
+        }
+        barcodeSearchRow.addView(barcodeSearchInp); barcodeSearchRow.addView(barcodeSearchBtn)
+        left.addView(barcodeSearchRow)
+
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         lateinit var fillCategories: () -> Unit
         lateinit var fillProductsInCategory: (String) -> Unit
@@ -1286,6 +1309,8 @@ class MainActivity : Activity() {
             listBox.removeAllViews(); listBox.addView(TextView(this).apply { text = "Categorías"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, dp(6f)) })
             val allProds = db.products()
             PRODUCT_CATEGORIES.forEach { cat -> val count = allProds.count { it[10].equals(cat, ignoreCase = true) }; listBox.addView(Button(this).apply { text = "$cat ($count)"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL; setTextColor(ink); background = roundBg(bgGray, 10f); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f) }; setOnClickListener { selectedSalesCategory = cat; fillProductsInCategory(cat) } }) }
+            // Al final de todas las categorías: Producto instantáneo
+            listBox.addView(Button(this).apply { text = "+ Producto instantáneo"; isAllCaps = false; gravity = Gravity.START or Gravity.CENTER_VERTICAL; setTextColor(redPure); background = roundBg(Color.rgb(254, 242, 242), 10f, redPure); setPadding(dp(10f), dp(10f), dp(10f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) }; setOnClickListener { showInstantProductDialog() } })
         }
         if (selectedSalesCategory == null) fillCategories() else fillProductsInCategory(selectedSalesCategory!!)
         left.addView(listBox); split.addView(left)
@@ -1322,7 +1347,7 @@ class MainActivity : Activity() {
             val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) } }
             infoCol.addView(TextView(this).apply { text = line.name; textSize = 13f; setTextColor(ink); setTypeface(null, Typeface.BOLD); maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             val qtyStr = if (line.qty % 1.0 == 0.0) line.qty.toInt().toString() else String.format(Locale.US, "%.2f", line.qty)
-            val statusNote = if (pendingMinItem) " · Desc. tras ${money(line.minDiscountAmount)}" else ""
+            val statusNote = if (pendingMinItem) " · Desc. tras ${money(line.minDiscountAmount)}" else if (line.isInstant) " · Instantáneo" else ""
             infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr = ${money(effectiveLine.total)}$statusNote"; textSize = 12f; setTextColor(muted) })
             itemRow.addView(infoCol)
             fun miniBtn(label: String, bg: Int, fg: Int, marginEnd: Float, onClick: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; textSize = 14f; setTextColor(fg); background = roundBg(bg, 10f); setPadding(0, 0, 0, 0); minimumWidth = 0; minWidth = 0; layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { if (marginEnd > 0f) rightMargin = dp(marginEnd) }; setOnClickListener { onClick() } }
@@ -1443,6 +1468,25 @@ class MainActivity : Activity() {
         split.addView(right); body.addView(split)
     }
 
+    private fun showInstantProductDialog(prefillName: String = "") {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) }
+        val nameInp = EditText(this).apply { hint = "Nombre del producto"; setText(prefillName); setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
+        val priceInp = EditText(this).apply { hint = "Precio del producto (x c/u)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
+        box.addView(nameInp); box.addView(priceInp)
+        val dlg = AlertDialog.Builder(this).setTitle("Producto instantáneo").setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Añadir a caja", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pName = nameInp.text?.toString()?.trim().orEmpty()
+                val pPrice = priceInp.text?.toString()?.replace(',', '.')?.toDoubleOrNull()
+                if (pName.isEmpty()) { nameInp.error = "Ingrese el nombre"; return@setOnClickListener }
+                if (pPrice == null || pPrice <= 0.0) { priceInp.error = "Precio inválido"; return@setOnClickListener }
+                cart.add(CartLine(id = -System.nanoTime(), name = pName, qty = 1.0, price = pPrice, tax = 0.0, discount = 0.0, discountScope = "GENERAL", description = "Instantáneo (sin inventario)", isInstant = true))
+                dlg.dismiss(); renderApp()
+            }
+        }
+        dlg.show()
+    }
+
     private fun renderInvoicesTab(body: LinearLayout) {
         body.addView(TextView(this).apply { text = "Facturas"; textSize = 22f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f); bottomMargin = dp(8f) } }
@@ -1469,40 +1513,16 @@ class MainActivity : Activity() {
                 val detailCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12f) } }
                 detailCard.addView(TextView(this).apply { text = "Factura ${receipt.number}\nFecha: ${receipt.date}\nCliente: ${receipt.customer}\nMétodo: ${receipt.method}\nTotal: ${money(receipt.total)}"; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
                 receipt.lines.forEach { l -> detailCard.addView(TextView(this).apply { text = "• ${l.name} x${l.qty.toInt()} = ${money(l.total)}"; textSize = 13f; setTextColor(muted); setPadding(0, dp(3f), 0, 0) }) }
-                val pdfFile = try {
-                    makePdf(receipt)
-                } catch (e: Exception) {
-                    msg("Error al generar PDF: ${e.message ?: "no disponible"}")
-                    null
-                }
+                val pdfFile = try { makePdf(receipt) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); null }
                 val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) } }
                 row1.addView(Button(this).apply { text = "1. Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { printThermal58mm(receipt) } })
                 row1.addView(Button(this).apply {
-                    text = "2. Correo"
-                    isAllCaps = false
-                    setTextColor(redPure)
-                    background = roundBg(Color.WHITE, 10f, redPure)
-                    layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                    text = "2. Correo"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 10f, redPure); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                     setOnClickListener {
-                        val targetPdf = pdfFile ?: try {
-                            makePdf(receipt)
-                        } catch (e: Exception) {
-                            msg("Error al generar PDF: ${e.message ?: "no disponible"}")
-                            return@setOnClickListener
-                        }
-                        if (receipt.email.isNotBlank()) {
-                            sendReceiptToGmail(targetPdf, receipt.email, receipt)
-                        } else {
+                        val targetPdf = pdfFile ?: try { makePdf(receipt) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); return@setOnClickListener }
+                        if (receipt.email.isNotBlank()) sendReceiptToGmail(targetPdf, receipt.email, receipt) else {
                             val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
-                            AlertDialog.Builder(this@MainActivity)
-                                .setTitle("Consumidor final · Correo")
-                                .setView(mailInp)
-                                .setPositiveButton("Enviar") { _, _ ->
-                                    val dest = mailInp.text.toString().trim()
-                                    if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, receipt) else msg("Ingrese un correo válido")
-                                }
-                                .setNegativeButton("Cancelar", null)
-                                .show()
+                            AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, receipt) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show()
                         }
                     }
                 })
@@ -1554,7 +1574,6 @@ class MainActivity : Activity() {
         body.addView(card)
     }
 
-    // --- Tarjetas de regalo PNG ---
     private fun generateGiftCardBitmap(card: GiftCardRecord): Bitmap {
         val w = 860; val h = 540
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -1590,76 +1609,29 @@ class MainActivity : Activity() {
         val fileName = "tarjeta_jma_${card.cardNumber}_${System.currentTimeMillis()}.png"
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/JMA_Montezuma")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
+                val values = ContentValues().apply { put(MediaStore.Images.Media.DISPLAY_NAME, fileName); put(MediaStore.Images.Media.MIME_TYPE, "image/png"); put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/JMA_Montezuma"); put(MediaStore.Images.Media.IS_PENDING, 1) }
                 val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
                 contentResolver.openOutputStream(uri)?.use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) } ?: return false
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-                true
+                values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null); true
             } else {
-                @Suppress("DEPRECATION")
-                val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "JMA_Montezuma").apply { mkdirs() }
-                val outFile = File(dir, fileName)
-                FileOutputStream(outFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
-                MediaScannerConnection.scanFile(this, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
-                true
+                @Suppress("DEPRECATION") val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "JMA_Montezuma").apply { mkdirs() }
+                val outFile = File(dir, fileName); FileOutputStream(outFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                MediaScannerConnection.scanFile(this, arrayOf(outFile.absolutePath), arrayOf("image/png"), null); true
             }
-        } catch (_: Exception) {
-            false
-        }
+        } catch (_: Exception) { false }
     }
 
     private fun shareGiftCardPng(card: GiftCardRecord) {
         try {
-            val file = saveGiftCardPng(card)
-            if (!file.exists()) {
-                msg("No se pudo generar el PNG de la tarjeta")
-                return
-            }
-            val authority = "$packageName.fileprovider"
-            val uri = FileProvider.getUriForFile(this, authority, file)
-            val bodyTxt = card.template.ifBlank {
-                "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}."
-            }
-                .replace("{cliente}", card.customerName)
-                .replace("{tarjeta}", card.cardNumber)
-                .replace("{saldo}", money(card.balance))
-
+            val file = saveGiftCardPng(card); if (!file.exists()) { msg("No se pudo generar el PNG de la tarjeta"); return }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val bodyTxt = card.template.ifBlank { "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}." }.replace("{cliente}", card.customerName).replace("{tarjeta}", card.cardNumber).replace("{saldo}", money(card.balance))
             val cleanEmail = card.customerEmail.trim()
-            val baseIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
-                if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
-                putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
-                putExtra(Intent.EXTRA_TEXT, bodyTxt)
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
+            val baseIntent = Intent(Intent.ACTION_SEND).apply { type = "image/png"; if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail)); putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
-            try {
-                if (gmailIntent.resolveActivity(packageManager) != null) {
-                    grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    startActivity(gmailIntent)
-                } else {
-                    startActivity(Intent.createChooser(baseIntent, "Enviar tarjeta PNG"))
-                }
-            } catch (_: Exception) {
-                val fallback = Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:${Uri.encode(cleanEmail)}")
-                    putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
-                    putExtra(Intent.EXTRA_TEXT, bodyTxt)
-                }
-                startActivity(Intent.createChooser(fallback, "Enviar tarjeta PNG"))
-            }
-        } catch (e: Exception) {
-            msg("Error al enviar tarjeta: ${e.message ?: "no disponible"}")
-        }
+            try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(baseIntent, "Enviar tarjeta PNG")) }
+            catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(cleanEmail)}"); putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, bodyTxt) }, "Enviar tarjeta PNG")) }
+        } catch (e: Exception) { msg("Error al enviar tarjeta: ${e.message ?: "no disponible"}") }
     }
 
     private fun renderCreateGiftCardTab(body: LinearLayout) {
@@ -1675,31 +1647,13 @@ class MainActivity : Activity() {
         val tplInp = EditText(this).apply { hint = "Plantilla correo/SMS (solo tarjeta de regalo)"; setText("Hola {cliente}, su tarjeta {tarjeta} tiene saldo {saldo}."); background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
         val previewIv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(-1, dp(190f)).apply { topMargin = dp(10f) }; visibility = View.GONE }
         var createdCard: GiftCardRecord? = null
-
         cardBox.addView(cedInp)
-        cardBox.addView(Button(this).apply { text = "Verificar afiliado"; isAllCaps = false; setOnClickListener { val c = db.customer(cedInp.text.toString().trim()); if (c == null) statusTv.text = "Cliente no afiliado: no se puede crear tarjeta" else statusTv.text = "Afiliado: ${c[0]} · ${c[1]}" } })
+        cardBox.addView(Button(this).apply { text = "Verificar afiliado"; isAllCaps = false; setOnClickListener { val c = db.customer(cedInp.text.toString().trim()); statusTv.text = if (c == null) "Cliente no afiliado: no se puede crear tarjeta" else "Afiliado: ${c[0]} · ${c[1]}" } })
         cardBox.addView(statusTv); cardBox.addView(prefixRow); cardBox.addView(amountInp); cardBox.addView(tplInp)
-        cardBox.addView(Button(this).apply {
-            text = "Generar tarjeta PNG"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }
-            setOnClickListener {
-                try {
-                    val amt = amountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: -1.0
-                    val rec = db.createGiftCard(cedInp.text.toString().trim(), suffixInp.text.toString().trim(), amt, tplInp.text.toString(), sellerDisplay())
-                    createdCard = rec; previewIv.setImageBitmap(generateGiftCardBitmap(rec)); previewIv.visibility = View.VISIBLE; msg("Tarjeta ${rec.cardNumber} creada")
-                } catch (e: Exception) { msg(e.message ?: "No se pudo crear tarjeta") }
-            }
-        })
+        cardBox.addView(Button(this).apply { text = "Generar tarjeta PNG"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }; setOnClickListener { try { val amt = amountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: -1.0; val rec = db.createGiftCard(cedInp.text.toString().trim(), suffixInp.text.toString().trim(), amt, tplInp.text.toString(), sellerDisplay()); createdCard = rec; previewIv.setImageBitmap(generateGiftCardBitmap(rec)); previewIv.visibility = View.VISIBLE; msg("Tarjeta ${rec.cardNumber} creada") } catch (e: Exception) { msg(e.message ?: "No se pudo crear tarjeta") } } })
         cardBox.addView(previewIv)
         val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
-        actRow.addView(Button(this).apply {
-            text = "Guardar en dispositivo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
-            setOnClickListener {
-                val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }
-                val savedGallery = saveGiftCardPngToGallery(rec)
-                val f = saveGiftCardPng(rec)
-                msg(if (savedGallery) "Tarjeta guardada en Galería (Pictures/JMA_Montezuma)" else "Guardada en ${f.absolutePath}")
-            }
-        })
+        actRow.addView(Button(this).apply { text = "Guardar en dispositivo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }; val savedGallery = saveGiftCardPngToGallery(rec); val f = saveGiftCardPng(rec); msg(if (savedGallery) "Tarjeta guardada en Galería (Pictures/JMA_Montezuma)" else "Guardada en ${f.absolutePath}") } })
         actRow.addView(Button(this).apply { text = "Enviar al correo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }; shareGiftCardPng(rec) } })
         cardBox.addView(actRow); body.addView(cardBox)
     }
@@ -1753,8 +1707,7 @@ class MainActivity : Activity() {
         fun fill(filter: String) {
             table.removeAllViews()
             db.products().filter { filter.isBlank() || it[1].contains(filter, true) || it[4].contains(filter, true) || it[10].contains(filter, true) }.forEach { p ->
-                val pb = p[8].toIntOrNull() ?: 0; val pp = p[9].toIntOrNull() ?: 0; val secDisc = p[13].toDoubleOrNull() ?: 0.0
-                val minAmt = p[16].toDoubleOrNull() ?: 0.0; val minScope = p[17]
+                val pb = p[8].toIntOrNull() ?: 0; val pp = p[9].toIntOrNull() ?: 0; val secDisc = p[13].toDoubleOrNull() ?: 0.0; val minAmt = p[16].toDoubleOrNull() ?: 0.0; val minScope = p[17]
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
                 row.addView(TextView(this).apply { text = "${p[1]} [${p[10]}]\n${p[4]} · Peso ${p[7]} · ITBMS ${p[5]}% · Desc ${p[6]}% (${p[11]})${if (minAmt > 0.0) " · Mín ${money(minAmt)} ($minScope)" else ""}${if (p[15].isNotBlank()) " · Días: ${p[15]}" else ""}${if (pb > 1 && pp in 1 until pb) " · ${pb}x${pp} (${p[12]})" else ""}${if (secDisc > 0.0) " · 2do -${secDisc.toInt()}% (${p[14]})" else ""}"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
                 row.addView(TextView(this).apply { text = "${money(p[2].toDouble())}\nStock ${p[3]}"; textSize = 12f; setTextColor(muted); setPadding(dp(6f), 0, dp(6f), 0) })
@@ -1781,33 +1734,17 @@ class MainActivity : Activity() {
         barcodeRow.addView(barcode); barcodeRow.addView(Button(this).apply { text = "Escanear"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 8f); setOnClickListener { productBarcodeField = barcode; startBarcodeScan("PRODUCT_FORM") } }); productBarcodeField = barcode
         val taxOptions = arrayOf("0", "7", "10", "15"); val taxSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, taxOptions) }
         taxSpinner.setSelection(taxOptions.indexOf(existing?.get(5)?.toDoubleOrNull()?.toInt()?.toString() ?: "0").coerceAtLeast(0))
-
-        val scopes = arrayOf("AFILIADO", "GENERAL")
-        val scopeLabels = arrayOf("Afiliado", "General")
+        val scopes = arrayOf("AFILIADO", "GENERAL"); val scopeLabels = arrayOf("Afiliado", "General")
         val disc = EditText(this).apply { hint = "7. Descuento (0-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(6) ?: "0") }
         val discScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }
         discScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(11) ?: "AFILIADO").coerceAtLeast(0))
-
         val existingMinAmt = existing?.getOrNull(16)?.toDoubleOrNull() ?: 0.0
         val minDiscCheck = CheckBox(this).apply { text = "Aplicar descuento por compra mínima"; isChecked = existingMinAmt > 0.0 }
-        val minDiscBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f); bottomMargin = dp(4f) }
-            visibility = if (existingMinAmt > 0.0) View.VISIBLE else View.GONE
-        }
-        val minDiscAmountInp = EditText(this).apply {
-            hint = "Compra mínima (ej. 30.00)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(if (existingMinAmt > 0.0) String.format(Locale.US, "%.2f", existingMinAmt) else "30.00")
-        }
-        val minDiscScopeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopeLabels)
-            setSelection(scopes.indexOf(existing?.getOrNull(17) ?: "AFILIADO").coerceAtLeast(0))
-        }
-        minDiscBox.addView(minDiscAmountInp)
-        minDiscBox.addView(minDiscScopeSpinner)
+        val minDiscBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f); bottomMargin = dp(4f) }; visibility = if (existingMinAmt > 0.0) View.VISIBLE else View.GONE }
+        val minDiscAmountInp = EditText(this).apply { hint = "Compra mínima (ej. 30.00)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(if (existingMinAmt > 0.0) String.format(Locale.US, "%.2f", existingMinAmt) else "30.00") }
+        val minDiscScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopeLabels); setSelection(scopes.indexOf(existing?.getOrNull(17) ?: "AFILIADO").coerceAtLeast(0)) }
+        minDiscBox.addView(minDiscAmountInp); minDiscBox.addView(minDiscScopeSpinner)
         minDiscCheck.setOnCheckedChangeListener { _, checked -> minDiscBox.visibility = if (checked) View.VISIBLE else View.GONE }
-
         val savedDays = (existing?.getOrNull(15) ?: "").split(",").map { it.trim().uppercase(Locale.US) }.toSet()
         val daysTitle = TextView(this).apply { text = "Días de descuento (opcional, vacío = todos)"; textSize = 12f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(2f)) }
         val daysRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1822,21 +1759,14 @@ class MainActivity : Activity() {
         val promoScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; promoScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(12) ?: "AFILIADO").coerceAtLeast(0))
         val secDiscInp = EditText(this).apply { hint = "9. Lleva 1 y 2do descuento (1-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.getOrNull(13)?.takeIf { it != "0" } ?: "") }
         val secScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; secScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(14) ?: "AFILIADO").coerceAtLeast(0))
-
-        listOf<View>(
-            name, catSpinner, price, stock, weight, barcodeRow, taxSpinner,
-            disc, discScopeSpinner, minDiscCheck, minDiscBox,
-            daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner
-        ).forEach { box.addView(it) }
-
+        listOf<View>(name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner, minDiscCheck, minDiscBox, daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner).forEach { box.addView(it) }
         val dlg = AlertDialog.Builder(this).setTitle(if (existing == null) "Agregar producto" else "Editar producto").setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Guardar") { _, _ ->
             try {
                 val cat = categories[catSpinner.selectedItemPosition]; val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
                 val sVal = stock.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val taxVal = taxOptions[taxSpinner.selectedItemPosition].toDouble()
                 val discVal = disc.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val dScope = scopes[discScopeSpinner.selectedItemPosition]
                 val minAmtVal = if (minDiscCheck.isChecked) (minDiscAmountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
-                val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]
-                val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
+                val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]; val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
                 val pb = if (promoCheck.isChecked) promoBuyInp.text.toString().trim().toIntOrNull() ?: 0 else 0; val pp = if (promoCheck.isChecked) promoPayInp.text.toString().trim().toIntOrNull() ?: 0 else 0
                 val pScope = scopes[promoScopeSpinner.selectedItemPosition]; val secVal = secDiscInp.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val secScope = scopes[secScopeSpinner.selectedItemPosition]
                 if (existing == null) db.addProduct(name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
@@ -1915,31 +1845,9 @@ class MainActivity : Activity() {
         val chkPhone = rCheck("Mostrar número de teléfono del negocio", "receipt_show_phone", true); val chkEmailBiz = rCheck("Mostrar dirección de correo de negocio", "receipt_show_email_biz", true); val chkCashier = rCheck("Mostrar nombre del cajero", "receipt_show_cashier", true); val chkCedula = rCheck("Mostrar cédula del cliente", "receipt_show_cedula", true); val chkEmailCust = rCheck("Mostrar correo del cliente", "receipt_show_email_cust", true); val chkCount = rCheck("Mostrar recuento total de artículos", "receipt_show_item_count", true); val chkSavings = rCheck("Mostrar ahorro del cliente", "receipt_show_savings", true)
         listOf(chkPhone, chkEmailBiz, chkCashier, chkCedula, chkEmailCust, chkCount, chkSavings).forEach { recCard.addView(it) }
         recCard.addView(Button(this).apply {
-            text = "Guardar configuración de factura"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = roundBg(redBright, 10f)
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
-            setOnClickListener {
-                adminCredentialsGate("Guardar factura (Admin)") {
-                    db.setSetting("receipt_aux_text", rAux.text.toString())
-                    db.setSetting("business_website", rWeb.text.toString())
-                    db.setSetting("receipt_title", rTitle2.text.toString())
-                    db.setSetting("receipt_footer", rNote.text.toString())
-                    db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition])
-                    db.setSetting("receipt_show_phone", if (chkPhone.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_email_biz", if (chkEmailBiz.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_cashier", if (chkCashier.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_cedula", if (chkCedula.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_email_cust", if (chkEmailCust.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_item_count", if (chkCount.isChecked) "1" else "0")
-                    db.setSetting("receipt_show_savings", if (chkSavings.isChecked) "1" else "0")
-                    msg("Configuración de factura guardada")
-                    renderApp()
-                }
-            }
+            text = "Guardar configuración de factura"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
+            setOnClickListener { adminCredentialsGate("Guardar factura (Admin)") { db.setSetting("receipt_aux_text", rAux.text.toString()); db.setSetting("business_website", rWeb.text.toString()); db.setSetting("receipt_title", rTitle2.text.toString()); db.setSetting("receipt_footer", rNote.text.toString()); db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition]); db.setSetting("receipt_show_phone", if (chkPhone.isChecked) "1" else "0"); db.setSetting("receipt_show_email_biz", if (chkEmailBiz.isChecked) "1" else "0"); db.setSetting("receipt_show_cashier", if (chkCashier.isChecked) "1" else "0"); db.setSetting("receipt_show_cedula", if (chkCedula.isChecked) "1" else "0"); db.setSetting("receipt_show_email_cust", if (chkEmailCust.isChecked) "1" else "0"); db.setSetting("receipt_show_item_count", if (chkCount.isChecked) "1" else "0"); db.setSetting("receipt_show_savings", if (chkSavings.isChecked) "1" else "0"); msg("Configuración de factura guardada"); renderApp() } }
         })
-
         body.addView(recCard)
 
         val invCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
@@ -1952,47 +1860,24 @@ class MainActivity : Activity() {
         body.addView(invCard)
     }
 
-    private fun addToCart(id: Long) { val line = db.product(id, selectedCustomer != null) ?: return; val i = cart.indexOfFirst { it.id == id }; if (i >= 0) cart[i] = cart[i].copy(qty = cart[i].qty + 1.0) else cart.add(line); renderApp() }
+    private fun addToCart(id: Long) { val line = db.product(id, selectedCustomer != null) ?: return; val i = cart.indexOfFirst { !it.isInstant && it.id == id }; if (i >= 0) cart[i] = cart[i].copy(qty = cart[i].qty + 1.0) else cart.add(line); renderApp() }
     private fun makeInvoiceCell(text: String, weight: Float, gravity: Int, bold: Boolean = false, bgColor: Int = Color.WHITE) = TextView(this).apply { this.text = text; textSize = 11.5f; setTextColor(ink); this.gravity = gravity; if (bold) setTypeface(null, Typeface.BOLD); background = cellBg(bgColor); setPadding(dp(5f), dp(6f), dp(5f), dp(6f)); layoutParams = TableRow.LayoutParams(0, -2, weight) }
 
     private fun printThermal58mm(r: Receipt): Boolean {
-        val addr = db.setting("bt_printer_address", "").trim()
-        if (addr.isBlank()) { msg("impresión fallida: configure Impresora Bluetooth 58 mm"); return false }
+        val addr = db.setting("bt_printer_address", "").trim(); if (addr.isBlank()) { msg("impresión fallida: configure Impresora Bluetooth 58 mm"); return false }
         val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: BluetoothAdapter.getDefaultAdapter()
         if (adapter == null || !adapter.isEnabled) { msg("impresión fallida: active Bluetooth"); return false }
         val payload = buildString {
-            appendLine(db.setting("business_name", "JMA Montezuma"))
-            appendLine("Factura: ${r.number}")
-            appendLine("Fecha: ${r.date}")
-            appendLine("Cliente: ${r.customer}")
-            appendLine("--------------------------------")
+            appendLine(db.setting("business_name", "JMA Montezuma")); appendLine("Factura: ${r.number}"); appendLine("Fecha: ${r.date}"); appendLine("Cliente: ${r.customer}"); appendLine("--------------------------------")
             r.lines.forEach { appendLine("${it.name} x${it.qty.toInt()} ${fmtInvoiceMoney(it.total)}") }
-            appendLine("--------------------------------")
-            appendLine("TOTAL: ${money(r.total)}")
-            appendLine("Metodo: ${r.method}")
-            appendLine(db.setting("receipt_footer", "Gracias por su compra"))
-            append("\n\n\n")
+            appendLine("--------------------------------"); appendLine("TOTAL: ${money(r.total)}"); appendLine("Metodo: ${r.method}"); appendLine(db.setting("receipt_footer", "Gracias por su compra")); append("\n\n\n")
         }.toByteArray(Charsets.ISO_8859_1)
-        return try {
-            val device = adapter.getRemoteDevice(addr)
-            val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            socket.connect()
-            socket.outputStream.use { it.write(byteArrayOf(0x1B, 0x40)); it.write(payload); it.flush() }
-            try { socket.close() } catch (_: Exception) { }
-            true
-        } catch (_: Exception) {
-            msg("impresión fallida")
-            false
-        }
+        return try { val socket = adapter.getRemoteDevice(addr).createRfcommSocketToServiceRecord(SPP_UUID); socket.connect(); socket.outputStream.use { it.write(byteArrayOf(0x1B, 0x40)); it.write(payload); it.flush() }; try { socket.close() } catch (_: Exception) { }; true }
+        catch (_: Exception) { msg("impresión fallida"); false }
     }
 
     private fun showReceiptDialog(r: Receipt) {
-        val file = try {
-            makePdf(r)
-        } catch (e: Exception) {
-            msg("Error al generar PDF: ${e.message ?: "no disponible"}")
-            null
-        }
+        val file = try { makePdf(r) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); null }
         val hasAffiliate = r.isAffiliate && r.email.isNotBlank(); val sellerClean = sellerNameOnly(r.seller)
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
@@ -2021,18 +1906,9 @@ class MainActivity : Activity() {
         val actionsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actionsRow.addView(Button(this).apply { text = "Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f).apply { rightMargin = dp(8f) }; setOnClickListener { printThermal58mm(r) } })
         actionsRow.addView(Button(this).apply {
-            text = "Enviar comprobante"
-            isAllCaps = false
-            setTextColor(redPure)
-            background = roundBg(Color.WHITE, 12f, redPure)
-            layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f)
+            text = "Enviar comprobante"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 12f, redPure); layoutParams = LinearLayout.LayoutParams(0, dp(48f), 1f)
             setOnClickListener {
-                val targetPdf = file ?: try {
-                    makePdf(r)
-                } catch (e: Exception) {
-                    msg("Error al generar PDF: ${e.message ?: "no disponible"}")
-                    return@setOnClickListener
-                }
+                val targetPdf = file ?: try { makePdf(r) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); return@setOnClickListener }
                 if (hasAffiliate) sendReceiptToGmail(targetPdf, r.email, r) else {
                     val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
                     AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, r) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show()
@@ -2060,7 +1936,6 @@ class MainActivity : Activity() {
         val boldLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD }
         val boldRight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.RIGHT }
         val regLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 11.5f }
-        val regRight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 11.5f; textAlign = Paint.Align.RIGHT }
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(185, 190, 198); style = Paint.Style.STROKE; strokeWidth = 1f }
         val headerFill = Paint().apply { color = Color.rgb(243, 244, 246); style = Paint.Style.FILL }
         receiptBitmap()?.let { bmp -> val (maxW, maxH) = receiptLogoSizePx(); val scale = minOf(maxW.toFloat() / bmp.width.coerceAtLeast(1), maxH.toFloat() / bmp.height.coerceAtLeast(1)); val drawW = bmp.width * scale; val drawH = bmp.height * scale; canvas.drawBitmap(bmp, Matrix().apply { postScale(scale, scale); postTranslate(centerX - drawW / 2f, y) }, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)); y += drawH + 14f }
@@ -2078,7 +1953,7 @@ class MainActivity : Activity() {
         canvas.drawRect(marginX, y, tableRight, y + 26f, headerFill); canvas.drawRect(marginX, y, tableRight, y + 26f, gridPaint)
         listOf("Cant.", "Producto", "Descripción", "P. Unit.", "Total").forEachIndexed { i, h -> val p = if (i >= 3) boldRight else boldLeft; val tx = if (i >= 3) colX[i] + colWidths[i] - 6f else colX[i] + 6f; canvas.drawText(h, tx, y + 17f, p) }
         for (i in 1..4) canvas.drawLine(colX[i], y, colX[i], y + 26f, gridPaint); y += 26f
-        r.lines.forEach { line -> canvas.drawRect(marginX, y, tableRight, y + 30f, gridPaint); for (i in 1..4) canvas.drawLine(colX[i], y, colX[i], y + 30f, gridPaint); canvas.drawText(line.qty.toInt().toString(), colX[0] + 6f, y + 19f, regLeft); drawWrappedText(canvas, line.name, colX[1] + 6f, y + 16f, colWidths[1] - 10f, regLeft); drawWrappedText(canvas, line.resolvedDescription(), colX[2] + 6f, y + 16f, colWidths[2] - 10f, regLeft); canvas.drawText(fmtInvoiceMoney(line.price), colX[3] + colWidths[3] - 6f, y + 19f, regRight); canvas.drawText(fmtInvoiceMoney(line.total), colX[4] + colWidths[4] - 6f, y + 19f, boldRight); y += 30f }
+        r.lines.forEach { line -> canvas.drawRect(marginX, y, tableRight, y + 30f, gridPaint); for (i in 1..4) canvas.drawLine(colX[i], y, colX[i], y + 30f, gridPaint); canvas.drawText(line.qty.toInt().toString(), colX[0] + 6f, y + 19f, regLeft); drawWrappedText(canvas, line.name, colX[1] + 6f, y + 16f, colWidths[1] - 10f, regLeft); drawWrappedText(canvas, line.resolvedDescription(), colX[2] + 6f, y + 16f, colWidths[2] - 10f, regLeft); canvas.drawText(fmtInvoiceMoney(line.price), colX[3] + colWidths[3] - 6f, y + 19f, boldRight); canvas.drawText(fmtInvoiceMoney(line.total), colX[4] + colWidths[4] - 6f, y + 19f, boldRight); y += 30f }
         y += 14f; canvas.drawText("Total general", marginX, y, boldLeft); canvas.drawText(money(r.total), tableRight, y, boldRight); y += 22f
         if (r.method.contains("EFECTIVO") || r.method.contains("Efectivo")) { canvas.drawText("Recibido: ${money(r.received)} · Cambio: ${money(r.change)}", marginX, y, regLeft); y += 20f }
         if (r.pendingBalance > 0.0 || r.method.contains("CANCELACIÓN") || r.method.contains("ABONO")) { canvas.drawText("Saldo pendiente: ${money(r.pendingBalance)}", marginX, y, boldLeft); y += 20f }
@@ -2089,46 +1964,15 @@ class MainActivity : Activity() {
 
     private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
         try {
-            if (!file.exists()) {
-                msg("No se encontró el PDF de la factura")
-                return
-            }
+            if (!file.exists()) { msg("No se encontró el PDF de la factura"); return }
             val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.")
-                .replace("{cliente}", r.customer)
-                .replace("{numero}", r.number)
-                .replace("{total}", fmtInvoiceMoney(r.total))
-                .replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
-
+            val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
             val cleanEmail = email.trim()
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
-                putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
-                putExtra(Intent.EXTRA_TEXT, tpl)
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
+            val sendIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
-            try {
-                if (gmailIntent.resolveActivity(packageManager) != null) {
-                    grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    startActivity(gmailIntent)
-                } else {
-                    startActivity(Intent.createChooser(sendIntent, "Enviar comprobante"))
-                }
-            } catch (_: Exception) {
-                val fallback = Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:${Uri.encode(cleanEmail)}")
-                    putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma")
-                    putExtra(Intent.EXTRA_TEXT, tpl)
-                }
-                startActivity(Intent.createChooser(fallback, "Enviar comprobante"))
-            }
-        } catch (e: Exception) {
-            msg("Error al enviar correo: ${e.message ?: "no disponible"}")
-        }
+            try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(sendIntent, "Enviar comprobante")) }
+            catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(cleanEmail)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
+        } catch (e: Exception) { msg("Error al enviar correo: ${e.message ?: "no disponible"}") }
     }
 
     private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; if (scannerMode != "CAMERA") { msg("Escáner Bluetooth activo"); return }; if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }; openVerticalScannerDialog() }
@@ -2137,7 +1981,7 @@ class MainActivity : Activity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar); val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 22f); setPadding(dp(18f), dp(18f), dp(18f), dp(18f)); layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(16f); rightMargin = dp(16f) } }
-        var camera: android.hardware.Camera? = null; var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK; var torchOn = false; var previewW = 1; var previewH = 1; var frameW = 1; var frameH = 1
+        var camera: android.hardware.Camera? = null; var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK; var isFrontCamera = false; var torchOn = false; var previewW = 1; var previewH = 1; var frameW = 1; var frameH = 1
         val isDecoding = AtomicBoolean(false); val dialogOpen = AtomicBoolean(true); var scanCount = 0; var lastAcceptedAtMs = 0L
         val statusTv = TextView(this).apply { text = "Apunta al código de barras"; textSize = 13f; setTextColor(Color.rgb(22, 101, 52)) }
         val previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(24, 27, 32)); clipChildren = true; layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(12f); bottomMargin = dp(10f) } }
@@ -2151,23 +1995,38 @@ class MainActivity : Activity() {
         fun applyAspectTransform() { if (frameW <= 0 || frameH <= 0 || previewW <= 0 || previewH <= 0) return; val camRatio = previewH.toFloat() / previewW.toFloat(); val viewRatio = frameW.toFloat() / frameH.toFloat(); var scaleX = 1f; var scaleY = 1f; if (camRatio > viewRatio) scaleX = camRatio / viewRatio else scaleY = viewRatio / camRatio; surfaceView.pivotX = frameW / 2f; surfaceView.pivotY = frameH / 2f; surfaceView.scaleX = scaleX; surfaceView.scaleY = scaleY }
         fun releaseCamera() { dialogOpen.set(false); torchOn = false; btnTorch.text = "Linterna: OFF"; try { camera?.setPreviewCallbackWithBuffer(null); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { } }
         fun rotateYuv90CW(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (x in 0 until w) for (y in 0 until h) this[x * h + (h - 1 - y)] = src[y * w + x] }
+        fun mirrorYuvHorizontal(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (y in 0 until h) { val base = y * w; for (x in 0 until w) this[base + (w - 1 - x)] = src[base + x] } }
         fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? { val source = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false); for (bin in listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))) synchronized(barcodeReader) { try { val txt = barcodeReader.decodeWithState(BinaryBitmap(bin))?.text?.trim(); if (!txt.isNullOrBlank()) return txt } catch (_: Exception) { } finally { barcodeReader.reset() } }; return null }
         fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int): android.hardware.Camera.Size { val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f; return sizes.minByOrNull { sz -> kotlin.math.abs(sz.width.toFloat() / sz.height.toFloat() - targetRatio) * 1000f + kotlin.math.abs(sz.width - 1280) * 0.01f } ?: sizes.first() }
         fun startCameraPreview(holder: SurfaceHolder) {
             releaseCamera(); dialogOpen.set(true); isDecoding.set(false)
             try {
                 val info = android.hardware.Camera.CameraInfo(); android.hardware.Camera.getCameraInfo(cameraId, info); val c = android.hardware.Camera.open(cameraId)
-                c.setDisplayOrientation(if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) (360 - (info.orientation % 360)) % 360 else (info.orientation + 360) % 360)
+                isFrontCamera = info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+                c.setDisplayOrientation(if (isFrontCamera) (360 - (info.orientation % 360)) % 360 else (info.orientation + 360) % 360)
                 val params = c.parameters; val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1))
                 params.setPreviewSize(chosen.width, chosen.height); params.previewFormat = ImageFormat.NV21
-                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                if (!isFrontCamera && params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
                 c.parameters = params; previewW = chosen.width; previewH = chosen.height; applyAspectTransform()
                 val supportsTorch = params.supportedFlashModes?.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH) == true; btnTorch.isEnabled = supportsTorch; btnTorch.alpha = if (supportsTorch) 1f else 0.45f
+                runOnUiThread { statusTv.text = if (isFrontCamera) "Cámara frontal (foco fijo): aleja un poco el código" else "Apunta al código de barras" }
                 c.setPreviewDisplay(holder)
                 c.setPreviewCallbackWithBuffer { data, cam ->
                     if (!dialogOpen.get() || data == null || !isDecoding.compareAndSet(false, true)) return@setPreviewCallbackWithBuffer
                     val size = cam.parameters.previewSize
-                    scanExecutor.execute { try { val text = tryDecodeLuminance(data, size.width, size.height) ?: tryDecodeLuminance(rotateYuv90CW(data, size.width, size.height), size.height, size.width); val now = System.currentTimeMillis(); if (!text.isNullOrBlank() && now - lastAcceptedAtMs >= 500L) { lastAcceptedAtMs = now; runOnUiThread { if (!dialogOpen.get()) return@runOnUiThread; val closeAfter = scanPurpose == "PRODUCT_FORM" || scanPurpose == "RETURN_RECEIPT"; if (handleScannedCodeContinuous(text)) { if (closeAfter) { releaseCamera(); dialog.dismiss(); return@runOnUiThread }; scanCount += 1; statusTv.text = "Leídos: $scanCount · Último: $text" } } } } finally { isDecoding.set(false); try { cam.addCallbackBuffer(data) } catch (_: Exception) { } } }
+                    scanExecutor.execute {
+                        try {
+                            val w = size.width; val h = size.height
+                            val text = tryDecodeLuminance(data, w, h)
+                                ?: tryDecodeLuminance(rotateYuv90CW(data, w, h), h, w)
+                                ?: if (isFrontCamera) { val mir = mirrorYuvHorizontal(data, w, h); tryDecodeLuminance(mir, w, h) ?: tryDecodeLuminance(rotateYuv90CW(mir, w, h), h, w) } else null
+                            val now = System.currentTimeMillis()
+                            if (!text.isNullOrBlank() && now - lastAcceptedAtMs >= 500L) {
+                                lastAcceptedAtMs = now
+                                runOnUiThread { if (!dialogOpen.get()) return@runOnUiThread; val closeAfter = scanPurpose == "PRODUCT_FORM" || scanPurpose == "RETURN_RECEIPT"; if (handleScannedCodeContinuous(text)) { if (closeAfter) { releaseCamera(); dialog.dismiss(); return@runOnUiThread }; scanCount += 1; statusTv.text = "Leídos: $scanCount · Último: $text" } }
+                            }
+                        } finally { isDecoding.set(false); try { cam.addCallbackBuffer(data) } catch (_: Exception) { } }
+                    }
                 }
                 val bytes = (chosen.width * chosen.height * ImageFormat.getBitsPerPixel(ImageFormat.NV21)) / 8 + 4096
                 c.addCallbackBuffer(ByteArray(bytes)); c.addCallbackBuffer(ByteArray(bytes)); c.startPreview(); camera = c
