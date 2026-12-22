@@ -1738,7 +1738,32 @@ class MainActivity : Activity() {
         fun rCheck(label: String, key: String, defOn: Boolean = true) = CheckBox(this).apply { text = label; isChecked = db.setting(key, if (defOn) "1" else "0") == "1"; setTextColor(ink) }
         val chkPhone = rCheck("Mostrar número de teléfono del negocio", "receipt_show_phone", true); val chkEmailBiz = rCheck("Mostrar dirección de correo de negocio", "receipt_show_email_biz", true); val chkCashier = rCheck("Mostrar nombre del cajero", "receipt_show_cashier", true); val chkCedula = rCheck("Mostrar cédula del cliente", "receipt_show_cedula", true); val chkEmailCust = rCheck("Mostrar correo del cliente", "receipt_show_email_cust", true); val chkCount = rCheck("Mostrar recuento total de artículos", "receipt_show_item_count", true); val chkSavings = rCheck("Mostrar ahorro del cliente", "receipt_show_savings", true)
         listOf(chkPhone, chkEmailBiz, chkCashier, chkCedula, chkEmailCust, chkCount, chkSavings).forEach { recCard.addView(it) }
-        recCard.addView(Button(this).apply { text = "Guardar configuración de factura"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }; setOnClickListener { adminCredentialsGate("Guardar factura (Admin)") { db.setSetting("receipt_aux_text", rAux.text.toString()); db.setSetting("business_website", rWeb.text.toString()); db.setSetting("receipt_title", rTitle2.text.toString()); db.setSetting("receipt_footer", rNote.text.toString()); db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition]); fun f(cb: CheckBox) = if (cb.isChecked) "1" else "0"; db.setSetting("receipt_show_phone", f(chkPhone)); db.setSetting("receipt_show_email_biz", f(chkEmailBiz)); db.setSetting("receipt_show_cashier", f(chkCashier)); db.setSetting("receipt_show_cedula", f(chkCedula)); db.setSetting("receipt_show_email_cust", f(chkEmailCust)); db.setSetting("receipt_show_item_count", f(chkCount)); db.setSetting("receipt_show_savings", f(chkSavings)); msg("Configuración de factura guardada"); renderApp() } } })
+        recCard.addView(Button(this).apply {
+    text = "Guardar configuración de factura"
+    isAllCaps = false
+    setTextColor(Color.WHITE)
+    background = roundBg(redBright, 10f)
+    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
+    setOnClickListener {
+        adminCredentialsGate("Guardar factura (Admin)") {
+            db.setSetting("receipt_aux_text", rAux.text.toString())
+            db.setSetting("business_website", rWeb.text.toString())
+            db.setSetting("receipt_title", rTitle2.text.toString())
+            db.setSetting("receipt_footer", rNote.text.toString())
+            db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition])
+            db.setSetting("receipt_show_phone", if (chkPhone.isChecked) "1" else "0")
+            db.setSetting("receipt_show_email_biz", if (chkEmailBiz.isChecked) "1" else "0")
+            db.setSetting("receipt_show_cashier", if (chkCashier.isChecked) "1" else "0")
+            db.setSetting("receipt_show_cedula", if (chkCedula.isChecked) "1" else "0")
+            db.setSetting("receipt_show_email_cust", if (chkEmailCust.isChecked) "1" else "0")
+            db.setSetting("receipt_show_item_count", if (chkCount.isChecked) "1" else "0")
+            db.setSetting("receipt_show_savings", if (chkSavings.isChecked) "1" else "0")
+            msg("Configuración de factura guardada")
+            renderApp()
+        }
+    }
+})
+
         body.addView(recCard)
 
         val invCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
