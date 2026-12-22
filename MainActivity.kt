@@ -15,10 +15,12 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfDocument
 import android.media.AudioManager
+import android.media.MediaScannerConnection
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -103,6 +105,8 @@ data class CartLine(
     val discount: Double,
     val discountScope: String = "AFILIADO",
     val discountDays: String = "",
+    val minDiscountAmount: Double = 0.0,
+    val minDiscountScope: String = "AFILIADO",
     val promoBuy: Int = 0,
     val promoPay: Int = 0,
     val promoScope: String = "AFILIADO",
@@ -183,10 +187,41 @@ private fun numericInvoiceBarcode(number: String, date: String): String {
     }
 }
 
-class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
+private fun evaluateCartLines(
+    cart: List<CartLine>,
+    isAffiliate: Boolean,
+    globalMinThreshold: Double
+): List<CartLine> {
+    val dayOkGlobal = isDiscountDayActive("")
+    val cartBaseSum = cart.sumOf { (it.qty * it.price).coerceAtLeast(0.0) }
+
+    return cart.map { line ->
+        val dayOk = isDiscountDayActive(line.discountDays)
+        val scopeOk = line.discountScope == "GENERAL" || isAffiliate
+        val otherItemsEstimate = (cartBaseSum - (line.qty * line.price)).coerceAtLeast(0.0)
+
+        val itemMinOk = line.minDiscountAmount > 0.0 &&
+            otherItemsEstimate >= line.minDiscountAmount &&
+            (line.minDiscountScope == "GENERAL" || isAffiliate)
+
+        val globalMinOk = globalMinThreshold > 0.0 &&
+            cart.sumOf { it.total } >= globalMinThreshold &&
+            dayOkGlobal
+
+        val discOk = (dayOk && scopeOk) || itemMinOk || globalMinOk
+        line.copy(
+            discount = if (discOk) line.discount else 0.0,
+            promoBuy = if (line.promoScope == "GENERAL" || isAffiliate) line.promoBuy else 0,
+            promoPay = if (line.promoScope == "GENERAL" || isAffiliate) line.promoPay else 0,
+            secondDiscountPct = if (line.secondScope == "GENERAL" || isAffiliate) line.secondDiscountPct else 0.0
+        )
+    }
+}
+
+class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)")
-        d.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Alimentos', price REAL NOT NULL, stock REAL DEFAULT 0, weight REAL DEFAULT 0, barcode TEXT UNIQUE, tax REAL DEFAULT 0, discount REAL DEFAULT 0, discount_scope TEXT NOT NULL DEFAULT 'AFILIADO', discount_days TEXT NOT NULL DEFAULT '', promo_buy INTEGER NOT NULL DEFAULT 0, promo_pay INTEGER NOT NULL DEFAULT 0, promo_scope TEXT NOT NULL DEFAULT 'AFILIADO', second_discount REAL NOT NULL DEFAULT 0, second_scope TEXT NOT NULL DEFAULT 'AFILIADO', active INTEGER DEFAULT 1)")
+        d.execSQL("CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Alimentos', price REAL NOT NULL, stock REAL DEFAULT 0, weight REAL DEFAULT 0, barcode TEXT UNIQUE, tax REAL DEFAULT 0, discount REAL DEFAULT 0, discount_scope TEXT NOT NULL DEFAULT 'AFILIADO', discount_days TEXT NOT NULL DEFAULT '', min_discount_amount REAL NOT NULL DEFAULT 0, min_discount_scope TEXT NOT NULL DEFAULT 'AFILIADO', promo_buy INTEGER NOT NULL DEFAULT 0, promo_pay INTEGER NOT NULL DEFAULT 0, promo_scope TEXT NOT NULL DEFAULT 'AFILIADO', second_discount REAL NOT NULL DEFAULT 0, second_scope TEXT NOT NULL DEFAULT 'AFILIADO', active INTEGER DEFAULT 1)")
         d.execSQL("CREATE TABLE customers(id INTEGER PRIMARY KEY, cedula TEXT UNIQUE NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL)")
         d.execSQL("CREATE TABLE sales(id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT UNIQUE NOT NULL, seller TEXT NOT NULL, customer TEXT, cedula TEXT, email TEXT, total REAL NOT NULL, method TEXT NOT NULL, received REAL NOT NULL, change REAL NOT NULL, date TEXT NOT NULL, status TEXT DEFAULT 'OK')")
         d.execSQL("CREATE TABLE sale_items(id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL, product_id INTEGER, name TEXT NOT NULL, qty REAL NOT NULL, price REAL NOT NULL, tax REAL NOT NULL, discount REAL NOT NULL, line_total REAL NOT NULL)")
@@ -238,6 +273,10 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
         }
         if (old < 11) {
             createGiftCardTables(d)
+        }
+        if (old < 12) {
+            d.execSQL("ALTER TABLE products ADD COLUMN min_discount_amount REAL NOT NULL DEFAULT 0")
+            d.execSQL("ALTER TABLE products ADD COLUMN min_discount_scope TEXT NOT NULL DEFAULT 'AFILIADO'")
         }
     }
 
@@ -311,33 +350,48 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
 
     fun verifyAdminCredentials(u: String, p: String): Boolean = role(u, p) == "ADMIN"
 
-    private fun validateProductRules(category: String, tax: Double, discount: Double, promoBuy: Int, promoPay: Int, secondDiscount: Double) {
+    private fun validateProductRules(category: String, tax: Double, discount: Double, minDiscountAmount: Double, promoBuy: Int, promoPay: Int, secondDiscount: Double) {
         require(category in PRODUCT_CATEGORIES) { "Seleccione una categoría válida" }
         require(tax in listOf(0.0, 7.0, 10.0, 15.0)) { "ITBMS solo permitido: 0, 7, 10 o 15%" }
         require(discount in 0.0..50.0) { "Descuento: 0 a 50%" }
+        require(minDiscountAmount >= 0.0) { "Monto mínimo inválido" }
         if (promoBuy != 0 || promoPay != 0) require(promoBuy > 1 && promoPay in 1 until promoBuy) { "Promoción inválida (ej. Lleva 3, Paga 2)" }
         require(secondDiscount in 0.0..50.0) { "Descuento del 2do producto: 1 a 50%" }
     }
 
-    fun addProduct(n: String, category: String, p: Double, s: Double, w: Double, b: String, t: Double, x: Double, discountScope: String, discountDays: String = "", promoBuy: Int = 0, promoPay: Int = 0, promoScope: String = "AFILIADO", secondDiscount: Double = 0.0, secondScope: String = "AFILIADO") {
+    fun addProduct(
+        n: String, category: String, p: Double, s: Double, w: Double, b: String, t: Double,
+        x: Double, discountScope: String, discountDays: String = "",
+        minDiscountAmount: Double = 0.0, minDiscountScope: String = "AFILIADO",
+        promoBuy: Int = 0, promoPay: Int = 0, promoScope: String = "AFILIADO",
+        secondDiscount: Double = 0.0, secondScope: String = "AFILIADO"
+    ) {
         require(n.isNotBlank() && p >= 0 && s >= 0 && w >= 0)
-        validateProductRules(category, t, x, promoBuy, promoPay, secondDiscount)
+        validateProductRules(category, t, x, minDiscountAmount, promoBuy, promoPay, secondDiscount)
         writableDatabase.insertOrThrow("products", null, ContentValues().apply {
             put("name", n.trim()); put("category", category); put("price", p); put("stock", s); put("weight", w)
             if (b.isBlank()) putNull("barcode") else put("barcode", b.trim())
             put("tax", t); put("discount", x); put("discount_scope", discountScope); put("discount_days", discountDays.trim())
+            put("min_discount_amount", minDiscountAmount); put("min_discount_scope", minDiscountScope)
             put("promo_buy", promoBuy); put("promo_pay", promoPay); put("promo_scope", promoScope)
             put("second_discount", secondDiscount); put("second_scope", secondScope)
         })
     }
 
-    fun updateProduct(id: Long, name: String, category: String, price: Double, stock: Double, weight: Double, barcode: String, tax: Double, discount: Double, discountScope: String, discountDays: String = "", promoBuy: Int = 0, promoPay: Int = 0, promoScope: String = "AFILIADO", secondDiscount: Double = 0.0, secondScope: String = "AFILIADO") {
+    fun updateProduct(
+        id: Long, name: String, category: String, price: Double, stock: Double, weight: Double, barcode: String,
+        tax: Double, discount: Double, discountScope: String, discountDays: String = "",
+        minDiscountAmount: Double = 0.0, minDiscountScope: String = "AFILIADO",
+        promoBuy: Int = 0, promoPay: Int = 0, promoScope: String = "AFILIADO",
+        secondDiscount: Double = 0.0, secondScope: String = "AFILIADO"
+    ) {
         require(name.isNotBlank() && price >= 0 && stock >= 0 && weight >= 0)
-        validateProductRules(category, tax, discount, promoBuy, promoPay, secondDiscount)
+        validateProductRules(category, tax, discount, minDiscountAmount, promoBuy, promoPay, secondDiscount)
         writableDatabase.update("products", ContentValues().apply {
             put("name", name.trim()); put("category", category); put("price", price); put("stock", stock); put("weight", weight)
             if (barcode.isBlank()) putNull("barcode") else put("barcode", barcode.trim())
             put("tax", tax); put("discount", discount); put("discount_scope", discountScope); put("discount_days", discountDays.trim())
+            put("min_discount_amount", minDiscountAmount); put("min_discount_scope", minDiscountScope)
             put("promo_buy", promoBuy); put("promo_pay", promoPay); put("promo_scope", promoScope)
             put("second_discount", secondDiscount); put("second_scope", secondScope)
         }, "id=?", arrayOf(id.toString()))
@@ -346,15 +400,16 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
     fun deleteProduct(id: Long) = writableDatabase.execSQL("UPDATE products SET active=0 WHERE id=?", arrayOf(id))
 
     fun products(): List<Array<String>> = readableDatabase.rawQuery(
-        "SELECT id,name,price,stock,barcode,tax,discount,weight,promo_buy,promo_pay,category,discount_scope,promo_scope,second_discount,second_scope,discount_days FROM products WHERE active=1 ORDER BY name", null
-    ).use { c -> buildList { while (c.moveToNext()) add(Array(16) { i -> c.getString(i) ?: "" }) } }
+        "SELECT id,name,price,stock,barcode,tax,discount,weight,promo_buy,promo_pay,category,discount_scope,promo_scope,second_discount,second_scope,discount_days,min_discount_amount,min_discount_scope FROM products WHERE active=1 ORDER BY name", null
+    ).use { c -> buildList { while (c.moveToNext()) add(Array(18) { i -> c.getString(i) ?: "" }) } }
 
     fun product(id: Long, isAffiliate: Boolean): CartLine? = readableDatabase.rawQuery(
-        "SELECT id,name,price,tax,discount,promo_buy,promo_pay,discount_scope,promo_scope,second_discount,second_scope,category,weight,discount_days FROM products WHERE id=? AND active=1", arrayOf(id.toString())
+        "SELECT id,name,price,tax,discount,promo_buy,promo_pay,discount_scope,promo_scope,second_discount,second_scope,category,weight,discount_days,min_discount_amount,min_discount_scope FROM products WHERE id=? AND active=1", arrayOf(id.toString())
     ).use {
         if (!it.moveToFirst()) null
         else {
             val baseDisc = it.getDouble(4); val discScope = it.getString(7) ?: "AFILIADO"; val discDays = it.getString(13) ?: ""
+            val minAmt = it.getDouble(14); val minScope = it.getString(15) ?: "AFILIADO"
             val pb = it.getInt(5); val pp = it.getInt(6); val promoScope = it.getString(8) ?: "AFILIADO"
             val secDisc = it.getDouble(9); val secScope = it.getString(10) ?: "AFILIADO"
             val cat = it.getString(11) ?: ""; val weight = it.getDouble(12)
@@ -367,9 +422,11 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
             if (weight > 0.0) descParts.add("${weight} kg")
             if (allowPromo && pb > 1 && pp in 1 until pb) descParts.add("${pb}x${pp}")
             if (allowDisc && baseDisc > 0.0) descParts.add("Desc. ${baseDisc.toInt()}%")
+            if (minAmt > 0.0 && baseDisc > 0.0) descParts.add("Mín ${String.format(Locale.US, "%.2f", minAmt)}")
             CartLine(
                 id = it.getLong(0), name = it.getString(1), qty = 1.0, price = it.getDouble(2),
                 tax = it.getDouble(3), discount = baseDisc, discountScope = discScope, discountDays = discDays,
+                minDiscountAmount = minAmt, minDiscountScope = minScope,
                 promoBuy = if (allowPromo) pb else 0, promoPay = if (allowPromo) pp else 0, promoScope = promoScope,
                 secondDiscountPct = if (allowSec) secDisc else 0.0, secondScope = secScope,
                 description = descParts.joinToString(" · ").ifBlank { "Estándar" }
@@ -557,18 +614,7 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 11) {
             }
             val isAffiliate = customer != null
             val minDiscThreshold = setting("min_discount_amount", "0").replace(',', '.').toDoubleOrNull() ?: 0.0
-            val rawCartTotal = cart.sumOf { it.total }
-            val minDiscUnlocked = minDiscThreshold > 0.0 && rawCartTotal >= minDiscThreshold
-            val linesApplied = cart.map { line ->
-                val dayOk = isDiscountDayActive(line.discountDays)
-                val discOk = (dayOk && (line.discountScope == "GENERAL" || isAffiliate)) || minDiscUnlocked
-                line.copy(
-                    discount = if (discOk) line.discount else 0.0,
-                    promoBuy = if (line.promoScope == "GENERAL" || isAffiliate) line.promoBuy else 0,
-                    promoPay = if (line.promoScope == "GENERAL" || isAffiliate) line.promoPay else 0,
-                    secondDiscountPct = if (line.secondScope == "GENERAL" || isAffiliate) line.secondDiscountPct else 0.0
-                )
-            }
+            val linesApplied = evaluateCartLines(cart, isAffiliate, minDiscThreshold)
             val total = linesApplied.sumOf { it.total }
             if (method == "TARJETA_REGALO") {
                 require(!cedula.isNullOrBlank() && !customer.isNullOrBlank()) { "Tarjeta de regalo requiere un cliente afiliado" }
@@ -1265,18 +1311,19 @@ class MainActivity : Activity() {
 
         val isAffiliate = selectedCustomer != null
         val minDiscThreshold = db.setting("min_discount_amount", "0").replace(',', '.').toDoubleOrNull() ?: 0.0
-        val rawCartTotal = cart.sumOf { it.total }
-        val minDiscUnlocked = minDiscThreshold > 0.0 && rawCartTotal >= minDiscThreshold
+        val appliedCart = evaluateCartLines(cart, isAffiliate, minDiscThreshold)
+        val cartBaseSum = cart.sumOf { (it.qty * it.price).coerceAtLeast(0.0) }
 
         cart.forEachIndexed { idx, line ->
-            val dayOk = isDiscountDayActive(line.discountDays)
-            val discOk = (dayOk && (line.discountScope == "GENERAL" || isAffiliate)) || minDiscUnlocked
-            val effectiveLine = line.copy(discount = if (discOk) line.discount else 0.0, promoBuy = if (line.promoScope == "GENERAL" || isAffiliate) line.promoBuy else 0, promoPay = if (line.promoScope == "GENERAL" || isAffiliate) line.promoPay else 0, secondDiscountPct = if (line.secondScope == "GENERAL" || isAffiliate) line.secondDiscountPct else 0.0)
+            val effectiveLine = appliedCart[idx]
+            val otherItemsEstimate = (cartBaseSum - (line.qty * line.price)).coerceAtLeast(0.0)
+            val pendingMinItem = line.minDiscountAmount > 0.0 && line.discount > 0.0 && otherItemsEstimate < line.minDiscountAmount
             val itemRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
             val infoCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) } }
             infoCol.addView(TextView(this).apply { text = line.name; textSize = 13f; setTextColor(ink); setTypeface(null, Typeface.BOLD); maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             val qtyStr = if (line.qty % 1.0 == 0.0) line.qty.toInt().toString() else String.format(Locale.US, "%.2f", line.qty)
-            infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr = ${money(effectiveLine.total)}"; textSize = 12f; setTextColor(muted) })
+            val statusNote = if (pendingMinItem) " · Desc. tras ${money(line.minDiscountAmount)}" else ""
+            infoCol.addView(TextView(this).apply { text = "${money(line.price)} × $qtyStr = ${money(effectiveLine.total)}$statusNote"; textSize = 12f; setTextColor(muted) })
             itemRow.addView(infoCol)
             fun miniBtn(label: String, bg: Int, fg: Int, marginEnd: Float, onClick: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; textSize = 14f; setTextColor(fg); background = roundBg(bg, 10f); setPadding(0, 0, 0, 0); minimumWidth = 0; minWidth = 0; layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { if (marginEnd > 0f) rightMargin = dp(marginEnd) }; setOnClickListener { onClick() } }
             itemRow.addView(miniBtn("-", bgGray, ink, 4f) { val c = cart[idx]; if (c.qty - 1.0 <= 0.0) cart.removeAt(idx) else cart[idx] = c.copy(qty = c.qty - 1.0); renderApp() })
@@ -1285,13 +1332,8 @@ class MainActivity : Activity() {
             right.addView(itemRow)
         }
 
-        val appliedCart = cart.map { line ->
-            val dayOk = isDiscountDayActive(line.discountDays)
-            val discOk = (dayOk && (line.discountScope == "GENERAL" || isAffiliate)) || minDiscUnlocked
-            line.copy(discount = if (discOk) line.discount else 0.0, promoBuy = if (line.promoScope == "GENERAL" || isAffiliate) line.promoBuy else 0, promoPay = if (line.promoScope == "GENERAL" || isAffiliate) line.promoPay else 0, secondDiscountPct = if (line.secondScope == "GENERAL" || isAffiliate) line.secondDiscountPct else 0.0)
-        }
         val sub = appliedCart.sumOf { it.subtotal }; val tax = appliedCart.sumOf { it.taxAmount }; val tot = appliedCart.sumOf { it.total }
-        val minDiscBanner = if (minDiscUnlocked) "\nDescuento automático activo (compra >= ${money(minDiscThreshold)})" else ""
+        val minDiscBanner = if (minDiscThreshold > 0.0 && tot >= minDiscThreshold) "\nDescuento automático activo (compra >= ${money(minDiscThreshold)})" else ""
         right.addView(TextView(this).apply { text = "Subtotal: ${money(sub)}\nITBMS: ${money(tax)}\nTotal: ${money(tot)}$minDiscBanner"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(8f), 0, dp(6f)) })
 
         val methods = arrayOf("EFECTIVO", "YAPPY", "CREDITO", "MIXTO", "TARJETA_REGALO"); var methodIdx = 0
@@ -1400,6 +1442,7 @@ class MainActivity : Activity() {
         })
         split.addView(right); body.addView(split)
     }
+
     private fun renderInvoicesTab(body: LinearLayout) {
         body.addView(TextView(this).apply { text = "Facturas"; textSize = 22f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f); bottomMargin = dp(8f) } }
@@ -1503,26 +1546,69 @@ class MainActivity : Activity() {
     }
 
     private fun saveGiftCardPng(card: GiftCardRecord): File {
-        val dir = File(filesDir, "gift_cards").apply { mkdirs() }
+        val dir = File(filesDir, "receipts").apply { mkdirs() }
         val f = File(dir, "tarjeta_${card.cardNumber}.png")
         FileOutputStream(f).use { generateGiftCardBitmap(card).compress(Bitmap.CompressFormat.PNG, 100, it) }
         return f
     }
 
-    private fun shareGiftCardPng(card: GiftCardRecord) {
-        val file = saveGiftCardPng(card)
-        val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-        val bodyTxt = card.template.ifBlank { "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}." }
-            .replace("{cliente}", card.customerName).replace("{tarjeta}", card.cardNumber).replace("{saldo}", money(card.balance))
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/png"; setPackage("com.google.android.gm")
-            putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
-            putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
-            putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun saveGiftCardPngToGallery(card: GiftCardRecord): Boolean {
+        val bmp = generateGiftCardBitmap(card)
+        val fileName = "tarjeta_jma_${card.cardNumber}_${System.currentTimeMillis()}.png"
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/JMA_Montezuma")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                contentResolver.openOutputStream(uri)?.use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) } ?: return false
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "JMA_Montezuma").apply { mkdirs() }
+                val outFile = File(dir, fileName)
+                FileOutputStream(outFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                MediaScannerConnection.scanFile(this, arrayOf(outFile.absolutePath), arrayOf("image/png"), null)
+                true
+            }
+        } catch (_: Exception) {
+            false
         }
-        try { startActivity(intent) } catch (_: Exception) {
-            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "image/png"; putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail)); putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber}"); putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Enviar tarjeta PNG"))
+    }
+
+    private fun shareGiftCardPng(card: GiftCardRecord) {
+        try {
+            val file = saveGiftCardPng(card)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val bodyTxt = card.template.ifBlank { "Hola ${card.customerName}, su tarjeta de regalo ${card.cardNumber} tiene saldo ${money(card.balance)}." }
+                .replace("{cliente}", card.customerName).replace("{tarjeta}", card.cardNumber).replace("{saldo}", money(card.balance))
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"; setPackage("com.google.android.gm")
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
+                putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber} - JMA Montezuma")
+                putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (intent.resolveActivity(packageManager) != null) {
+                startActivity(intent)
+            } else {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(card.customerEmail))
+                    putExtra(Intent.EXTRA_SUBJECT, "Tarjeta de regalo ${card.cardNumber}")
+                    putExtra(Intent.EXTRA_TEXT, bodyTxt)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, "Enviar tarjeta PNG"))
+            }
+        } catch (e: Exception) {
+            msg("Error al enviar tarjeta: ${e.message ?: "no disponible"}")
         }
     }
 
@@ -1555,7 +1641,15 @@ class MainActivity : Activity() {
         })
         cardBox.addView(previewIv)
         val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
-        actRow.addView(Button(this).apply { text = "Guardar en dispositivo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }; val f = saveGiftCardPng(rec); msg("Guardada en ${f.absolutePath}") } })
+        actRow.addView(Button(this).apply {
+            text = "Guardar en dispositivo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
+            setOnClickListener {
+                val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }
+                val savedGallery = saveGiftCardPngToGallery(rec)
+                val f = saveGiftCardPng(rec)
+                msg(if (savedGallery) "Tarjeta guardada en Galería (Pictures/JMA_Montezuma)" else "Guardada en ${f.absolutePath}")
+            }
+        })
         actRow.addView(Button(this).apply { text = "Enviar al correo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { val rec = createdCard ?: run { msg("Genere la tarjeta primero"); return@setOnClickListener }; shareGiftCardPng(rec) } })
         cardBox.addView(actRow); body.addView(cardBox)
     }
@@ -1574,7 +1668,7 @@ class MainActivity : Activity() {
                 val tplInp = EditText(this).apply { hint = "Plantilla correo"; setText(gc.template) }
                 row.addView(balInp); row.addView(tplInp)
                 val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                btns.addView(Button(this).apply { text = "Guardar"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { val nb = balInp.text.toString().replace(',', '.').toDoubleOrNull() ?: return@setOnClickListener; val updated = db.updateGiftCardBalanceAndTemplate(gc.cardNumber, nb, tplInp.text.toString(), sellerDisplay()); msg("Actualizada automáticamente"); renderCards(db.giftCardsByCedula(gc.cedula)) } })
+                btns.addView(Button(this).apply { text = "Guardar"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { val nb = balInp.text.toString().replace(',', '.').toDoubleOrNull() ?: return@setOnClickListener; db.updateGiftCardBalanceAndTemplate(gc.cardNumber, nb, tplInp.text.toString(), sellerDisplay()); msg("Actualizada automáticamente"); renderCards(db.giftCardsByCedula(gc.cedula)) } })
                 btns.addView(Button(this).apply { text = "Correo PNG"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { shareGiftCardPng(gc) } })
                 btns.addView(Button(this).apply { text = "Eliminar"; isAllCaps = false; setTextColor(redPure); layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { db.deleteGiftCard(gc.cardNumber); renderCards(db.giftCardsByCedula(gc.cedula)) } })
                 row.addView(btns)
@@ -1610,8 +1704,9 @@ class MainActivity : Activity() {
             table.removeAllViews()
             db.products().filter { filter.isBlank() || it[1].contains(filter, true) || it[4].contains(filter, true) || it[10].contains(filter, true) }.forEach { p ->
                 val pb = p[8].toIntOrNull() ?: 0; val pp = p[9].toIntOrNull() ?: 0; val secDisc = p[13].toDoubleOrNull() ?: 0.0
+                val minAmt = p[16].toDoubleOrNull() ?: 0.0; val minScope = p[17]
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
-                row.addView(TextView(this).apply { text = "${p[1]} [${p[10]}]\n${p[4]} · Peso ${p[7]} · ITBMS ${p[5]}% · Desc ${p[6]}% (${p[11]})${if (p[15].isNotBlank()) " · Días: ${p[15]}" else ""}${if (pb > 1 && pp in 1 until pb) " · ${pb}x${pp} (${p[12]})" else ""}${if (secDisc > 0.0) " · 2do -${secDisc.toInt()}% (${p[14]})" else ""}"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+                row.addView(TextView(this).apply { text = "${p[1]} [${p[10]}]\n${p[4]} · Peso ${p[7]} · ITBMS ${p[5]}% · Desc ${p[6]}% (${p[11]})${if (minAmt > 0.0) " · Mín ${money(minAmt)} ($minScope)" else ""}${if (p[15].isNotBlank()) " · Días: ${p[15]}" else ""}${if (pb > 1 && pp in 1 until pb) " · ${pb}x${pp} (${p[12]})" else ""}${if (secDisc > 0.0) " · 2do -${secDisc.toInt()}% (${p[14]})" else ""}"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
                 row.addView(TextView(this).apply { text = "${money(p[2].toDouble())}\nStock ${p[3]}"; textSize = 12f; setTextColor(muted); setPadding(dp(6f), 0, dp(6f), 0) })
                 row.addView(Button(this).apply { text = "Editar"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Editar producto (Admin)") { showProductDialog(p) } } })
                 row.addView(Button(this).apply { text = "Eliminar"; isAllCaps = false; setTextColor(redPure); setOnClickListener { adminCredentialsGate("Eliminar producto (Admin)") { db.deleteProduct(p[0].toLong()); renderApp() } } })
@@ -1636,10 +1731,33 @@ class MainActivity : Activity() {
         barcodeRow.addView(barcode); barcodeRow.addView(Button(this).apply { text = "Escanear"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 8f); setOnClickListener { productBarcodeField = barcode; startBarcodeScan("PRODUCT_FORM") } }); productBarcodeField = barcode
         val taxOptions = arrayOf("0", "7", "10", "15"); val taxSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, taxOptions) }
         taxSpinner.setSelection(taxOptions.indexOf(existing?.get(5)?.toDoubleOrNull()?.toInt()?.toString() ?: "0").coerceAtLeast(0))
+
         val scopes = arrayOf("AFILIADO", "GENERAL")
+        val scopeLabels = arrayOf("Afiliado", "General")
         val disc = EditText(this).apply { hint = "7. Descuento (0-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.get(6) ?: "0") }
         val discScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }
         discScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(11) ?: "AFILIADO").coerceAtLeast(0))
+
+        val existingMinAmt = existing?.getOrNull(16)?.toDoubleOrNull() ?: 0.0
+        val minDiscCheck = CheckBox(this).apply { text = "Aplicar descuento por compra mínima"; isChecked = existingMinAmt > 0.0 }
+        val minDiscBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f); bottomMargin = dp(4f) }
+            visibility = if (existingMinAmt > 0.0) View.VISIBLE else View.GONE
+        }
+        val minDiscAmountInp = EditText(this).apply {
+            hint = "Compra mínima (ej. 30.00)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(if (existingMinAmt > 0.0) String.format(Locale.US, "%.2f", existingMinAmt) else "30.00")
+        }
+        val minDiscScopeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopeLabels)
+            setSelection(scopes.indexOf(existing?.getOrNull(17) ?: "AFILIADO").coerceAtLeast(0))
+        }
+        minDiscBox.addView(minDiscAmountInp)
+        minDiscBox.addView(minDiscScopeSpinner)
+        minDiscCheck.setOnCheckedChangeListener { _, checked -> minDiscBox.visibility = if (checked) View.VISIBLE else View.GONE }
+
         val savedDays = (existing?.getOrNull(15) ?: "").split(",").map { it.trim().uppercase(Locale.US) }.toSet()
         val daysTitle = TextView(this).apply { text = "Días de descuento (opcional, vacío = todos)"; textSize = 12f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(2f)) }
         val daysRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1654,17 +1772,25 @@ class MainActivity : Activity() {
         val promoScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; promoScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(12) ?: "AFILIADO").coerceAtLeast(0))
         val secDiscInp = EditText(this).apply { hint = "9. Lleva 1 y 2do descuento (1-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.getOrNull(13)?.takeIf { it != "0" } ?: "") }
         val secScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; secScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(14) ?: "AFILIADO").coerceAtLeast(0))
-        listOf<View>(name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner, daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner).forEach { box.addView(it) }
+
+        listOf<View>(
+            name, catSpinner, price, stock, weight, barcodeRow, taxSpinner,
+            disc, discScopeSpinner, minDiscCheck, minDiscBox,
+            daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner
+        ).forEach { box.addView(it) }
+
         val dlg = AlertDialog.Builder(this).setTitle(if (existing == null) "Agregar producto" else "Editar producto").setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Guardar") { _, _ ->
             try {
                 val cat = categories[catSpinner.selectedItemPosition]; val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
                 val sVal = stock.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val taxVal = taxOptions[taxSpinner.selectedItemPosition].toDouble()
                 val discVal = disc.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val dScope = scopes[discScopeSpinner.selectedItemPosition]
+                val minAmtVal = if (minDiscCheck.isChecked) (minDiscAmountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
+                val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]
                 val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
                 val pb = if (promoCheck.isChecked) promoBuyInp.text.toString().trim().toIntOrNull() ?: 0 else 0; val pp = if (promoCheck.isChecked) promoPayInp.text.toString().trim().toIntOrNull() ?: 0 else 0
                 val pScope = scopes[promoScopeSpinner.selectedItemPosition]; val secVal = secDiscInp.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val secScope = scopes[secScopeSpinner.selectedItemPosition]
-                if (existing == null) db.addProduct(name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, pb, pp, pScope, secVal, secScope)
-                else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, pb, pp, pScope, secVal, secScope)
+                if (existing == null) db.addProduct(name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
                 msg("Guardado"); renderApp()
             } catch (e: Exception) { msg(e.message ?: "Revise los datos del producto") }
         }.create()
@@ -1739,30 +1865,30 @@ class MainActivity : Activity() {
         val chkPhone = rCheck("Mostrar número de teléfono del negocio", "receipt_show_phone", true); val chkEmailBiz = rCheck("Mostrar dirección de correo de negocio", "receipt_show_email_biz", true); val chkCashier = rCheck("Mostrar nombre del cajero", "receipt_show_cashier", true); val chkCedula = rCheck("Mostrar cédula del cliente", "receipt_show_cedula", true); val chkEmailCust = rCheck("Mostrar correo del cliente", "receipt_show_email_cust", true); val chkCount = rCheck("Mostrar recuento total de artículos", "receipt_show_item_count", true); val chkSavings = rCheck("Mostrar ahorro del cliente", "receipt_show_savings", true)
         listOf(chkPhone, chkEmailBiz, chkCashier, chkCedula, chkEmailCust, chkCount, chkSavings).forEach { recCard.addView(it) }
         recCard.addView(Button(this).apply {
-    text = "Guardar configuración de factura"
-    isAllCaps = false
-    setTextColor(Color.WHITE)
-    background = roundBg(redBright, 10f)
-    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
-    setOnClickListener {
-        adminCredentialsGate("Guardar factura (Admin)") {
-            db.setSetting("receipt_aux_text", rAux.text.toString())
-            db.setSetting("business_website", rWeb.text.toString())
-            db.setSetting("receipt_title", rTitle2.text.toString())
-            db.setSetting("receipt_footer", rNote.text.toString())
-            db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition])
-            db.setSetting("receipt_show_phone", if (chkPhone.isChecked) "1" else "0")
-            db.setSetting("receipt_show_email_biz", if (chkEmailBiz.isChecked) "1" else "0")
-            db.setSetting("receipt_show_cashier", if (chkCashier.isChecked) "1" else "0")
-            db.setSetting("receipt_show_cedula", if (chkCedula.isChecked) "1" else "0")
-            db.setSetting("receipt_show_email_cust", if (chkEmailCust.isChecked) "1" else "0")
-            db.setSetting("receipt_show_item_count", if (chkCount.isChecked) "1" else "0")
-            db.setSetting("receipt_show_savings", if (chkSavings.isChecked) "1" else "0")
-            msg("Configuración de factura guardada")
-            renderApp()
-        }
-    }
-})
+            text = "Guardar configuración de factura"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundBg(redBright, 10f)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
+            setOnClickListener {
+                adminCredentialsGate("Guardar factura (Admin)") {
+                    db.setSetting("receipt_aux_text", rAux.text.toString())
+                    db.setSetting("business_website", rWeb.text.toString())
+                    db.setSetting("receipt_title", rTitle2.text.toString())
+                    db.setSetting("receipt_footer", rNote.text.toString())
+                    db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition])
+                    db.setSetting("receipt_show_phone", if (chkPhone.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_email_biz", if (chkEmailBiz.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_cashier", if (chkCashier.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_cedula", if (chkCedula.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_email_cust", if (chkEmailCust.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_item_count", if (chkCount.isChecked) "1" else "0")
+                    db.setSetting("receipt_show_savings", if (chkSavings.isChecked) "1" else "0")
+                    msg("Configuración de factura guardada")
+                    renderApp()
+                }
+            }
+        })
 
         body.addView(recCard)
 
@@ -1771,7 +1897,7 @@ class MainActivity : Activity() {
         invCard.addView(Button(this).apply { text = "Cierre y arqueo de caja"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Cierre y arqueo de caja (Admin)") { val c = EditText(this@MainActivity).apply { hint = "Efectivo contado"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }; AlertDialog.Builder(this@MainActivity).setTitle("Esperado: ${money(db.cashExpected())}").setView(c).setPositiveButton("Guardar") { _, _ -> msg(db.saveCashClosing(sellerDisplay(), c.text.toString().toDoubleOrNull() ?: 0.0, "")) }.show() } } })
         invCard.addView(Button(this).apply { text = "Escáner Bluetooth (inalámbrico / 2.º celular)"; isAllCaps = false; setOnClickListener { showBluetoothPairingDialog() } })
         invCard.addView(Button(this).apply { text = "Impresora Bluetooth 58 mm"; isAllCaps = false; setOnClickListener { showBluetoothPrinterSearchDialog() } })
-        invCard.addView(Button(this).apply { text = "Exportar datos"; isAllCaps = false; setOnClickListener { val dir = File(filesDir, "backups").apply { mkdirs() }; val f = File(dir, "montezuma_backup_${System.currentTimeMillis()}.json"); val biz = db.setting("business_name", "JMA Montezuma").replace("\"", "\\\""); f.writeText("{\"business\":\"$biz\",\"products\":${db.products().size},\"customers\":${db.customers().size}}"); val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.provider", f); startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Exportar respaldo JSON")) } })
+        invCard.addView(Button(this).apply { text = "Exportar datos"; isAllCaps = false; setOnClickListener { val dir = File(filesDir, "backups").apply { mkdirs() }; val f = File(dir, "montezuma_backup_${System.currentTimeMillis()}.json"); val biz = db.setting("business_name", "JMA Montezuma").replace("\"", "\\\""); f.writeText("{\"business\":\"$biz\",\"products\":${db.products().size},\"customers\":${db.customers().size}}"); val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", f); startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Exportar respaldo JSON")) } })
         invCard.addView(Button(this).apply { text = "Restaurar respaldo JSON"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Restaurar respaldo (Admin)") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }, reqRestoreJsonCode) } } })
         body.addView(invCard)
     }
@@ -1888,7 +2014,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
-        val uri: Uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+        val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
         val intent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; setPackage("com.google.android.gm"); putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim())); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         try { startActivity(intent) } catch (_: ActivityNotFoundException) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "message/rfc822"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email.trim())); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
