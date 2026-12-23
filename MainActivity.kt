@@ -2973,19 +2973,18 @@ class MainActivity : Activity() {
         if (requestCode == reqCameraCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startBarcodeScan(scanPurpose.ifBlank { "SALE" }) else msg("Permiso de cámara denegado")
     }
 
-        @Deprecated("Deprecated in Java")
+            @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data
         if (requestCode == reqSlidesMediaCode) { appendSlideMediaUris(data); return }
         if (uri == null) return
-                        if (requestCode == reqRestoreJsonCode) {
+        if (requestCode == reqRestoreJsonCode) {
             try {
-                val raw = contentResolver.openInputStream(uri)
-                    ?.bufferedReader(Charsets.UTF_8)
-                    ?.use { reader -> reader.readText() }
-                    .orEmpty()
+                val raw = contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                }.orEmpty()
                 val summary = restoreBackupJson(raw)
                 msg(summary)
                 renderApp()
