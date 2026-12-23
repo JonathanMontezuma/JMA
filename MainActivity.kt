@@ -3005,4 +3005,3 @@ class MainActivity : Activity() {
             db.setSetting("receipt_logo_uri", uri.toString()); msg("Logo de factura actualizado"); renderApp()
         }
     }
-}
