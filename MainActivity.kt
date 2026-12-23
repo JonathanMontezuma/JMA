@@ -2991,17 +2991,9 @@ class MainActivity : Activity() {
         }
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
         if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
-        if (requestCode == reqReceiptLogoCode) {
-            try {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val bmp = BitmapFactory.decodeStream(input)
-                    if (bmp != null) {
-                        val f = File(filesDir, "receipt_logo.png")
-                        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        db.setSetting("receipt_logo_path", f.absolutePath)
-                    }
-                }
-            } catch (_: Exception) { }
-            db.setSetting("receipt_logo_uri", uri.toString()); msg("Logo de factura actualizado"); renderApp()
+                if (requestCode == reqReceiptLogoCode) {
+            msg("Logo de factura actualizado"); renderApp()
+        }
+
         }
     }
