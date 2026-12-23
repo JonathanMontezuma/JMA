@@ -2973,7 +2973,7 @@ class MainActivity : Activity() {
         if (requestCode == reqCameraCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startBarcodeScan(scanPurpose.ifBlank { "SALE" }) else msg("Permiso de cámara denegado")
     }
 
-    @Deprecated("Deprecated in Java")
+        @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
@@ -2990,7 +2990,7 @@ class MainActivity : Activity() {
             return
         }
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-                if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
+        if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
         if (requestCode == reqReceiptLogoCode) {
             msg("Logo de factura actualizado"); renderApp()
         }
