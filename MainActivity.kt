@@ -2966,14 +2966,14 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { camera?.setPreviewCallback(null); camera?.stopPreview(); camera?.release(); camera = null }; dialog.show()
     }
 
-    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 140) } catch (_: Exception) { } }
+        private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 140) } catch (_: Exception) { } }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == reqCameraCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startBarcodeScan(scanPurpose.ifBlank { "SALE" }) else msg("Permiso de cámara denegado")
     }
 
-            @Deprecated("Deprecated in Java")
+    @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
