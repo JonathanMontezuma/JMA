@@ -3369,6 +3369,246 @@ class MainActivity : Activity() {
                 for (i in 0 until android.hardware.Camera.getNumberOfCameras()) {
                     android.hardware.Camera.getCameraInfo(i, camInfo)
                     if (camInfo.facing == cameraFacing) {
+    @Suppress("DEPRECATION")
+    private fun openCameraBarcodeDialog() {
+        val isSaleScan = scanPurpose == "SALE"
+        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            layoutParams = ViewGroup.LayoutParams(-1, -1)
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(Color.rgb(24, 27, 32), 20f)
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            layoutParams = FrameLayout.LayoutParams(-1, dp(540f), Gravity.CENTER).apply {
+                leftMargin = dp(14f)
+                rightMargin = dp(14f)
+            }
+        }
+
+        val headerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) }
+        }
+        val statusTv = TextView(this).apply {
+            text = if (isSaleScan) "Caja: escaneando ($scannedProductsCount)" else "Apunte al código de barras"
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
+        }
+
+        var cameraFacing = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+        var torchOn = false
+        var camera: android.hardware.Camera? = null
+        var active = true
+        var handling = false
+        val decoding = AtomicBoolean(false)
+        var lastDecodeMs = 0L
+        var lastFocusMs = 0L
+        var lastNotFoundCode = ""
+        var lastNotFoundMs = 0L
+
+        val localReader = MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(
+                        BarcodeFormat.EAN_13,
+                        BarcodeFormat.EAN_8,
+                        BarcodeFormat.UPC_A,
+                        BarcodeFormat.UPC_E,
+                        BarcodeFormat.CODE_128,
+                        BarcodeFormat.CODE_39,
+                        BarcodeFormat.ITF
+                    ),
+                    DecodeHintType.TRY_HARDER to true
+                )
+            )
+        }
+
+        val torchBtn = Button(this).apply {
+            text = "Linterna"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = roundBg(Color.rgb(55, 65, 81), 8f)
+            minimumWidth = 0; minWidth = 0
+            setPadding(dp(8f), 0, dp(8f), 0)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(36f)).apply { rightMargin = dp(6f) }
+        }
+        val flipBtn = Button(this).apply {
+            text = "Girar"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            background = roundBg(Color.rgb(55, 65, 81), 8f)
+            minimumWidth = 0; minWidth = 0
+            setPadding(dp(8f), 0, dp(8f), 0)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(36f)).apply { rightMargin = dp(6f) }
+        }
+
+        val previewFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+            background = roundBg(Color.BLACK, 14f)
+            clipToOutline = true
+        }
+        val surfaceView = SurfaceView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
+        val guideBox = View(this).apply {
+            background = roundBg(Color.TRANSPARENT, 12f, Color.rgb(235, 29, 54))
+            layoutParams = FrameLayout.LayoutParams(dp(250f), dp(125f), Gravity.CENTER)
+        }
+        previewFrame.addView(surfaceView)
+        previewFrame.addView(guideBox)
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }
+        }
+        val manualInp = EditText(this).apply {
+            hint = "Escribir código manualmente"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(180, 185, 195))
+            background = roundBg(Color.rgb(42, 46, 54), 8f)
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8f) }
+        }
+        val notFoundTv = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(254, 202, 202))
+            setPadding(dp(6f), dp(6f), dp(6f), dp(2f))
+            visibility = View.GONE
+        }
+
+        fun stopCamera() {
+            active = false
+            torchOn = false
+            decoding.set(false)
+            try {
+                camera?.setPreviewCallbackWithBuffer(null)
+                camera?.setPreviewCallback(null)
+                camera?.stopPreview()
+                camera?.release()
+            } catch (_: Exception) { }
+            camera = null
+        }
+
+        fun rotateYuv90Cw(yuv: ByteArray, w: Int, h: Int): Pair<ByteArray, Pair<Int, Int>> {
+            val out = ByteArray(w * h)
+            var idx = 0
+            for (x in 0 until w) {
+                for (y in h - 1 downTo 0) {
+                    out[idx++] = yuv[y * w + x]
+                }
+            }
+            return out to (h to w)
+        }
+
+        fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? {
+            if (w < 64 || h < 64) return null
+            val cropW = (w * 0.88).toInt().coerceAtLeast(120).coerceAtMost(w)
+            val cropH = (h * 0.45).toInt().coerceAtLeast(64).coerceAtMost(h)
+            val left = ((w - cropW) / 2).coerceAtLeast(0)
+            val top = ((h - cropH) / 2).coerceAtLeast(0)
+
+            val sources = listOf(
+                PlanarYUVLuminanceSource(lum, w, h, left, top, cropW, cropH, false),
+                PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
+            )
+            for (src in sources) {
+                for (bin in listOf(HybridBinarizer(src), GlobalHistogramBinarizer(src))) {
+                    try {
+                        val res = localReader.decodeWithState(BinaryBitmap(bin))
+                        localReader.reset()
+                        val txt = res.text?.trim()
+                        if (!txt.isNullOrEmpty()) return txt
+                    } catch (_: Exception) {
+                        localReader.reset()
+                    }
+                }
+            }
+            return null
+        }
+
+        fun decodeFrame(data: ByteArray, w: Int, h: Int, isFront: Boolean): String? {
+            tryDecodeLuminance(data, w, h)?.let { return it }
+            val (rot, dims) = rotateYuv90Cw(data, w, h)
+            tryDecodeLuminance(rot, dims.first, dims.second)?.let { return it }
+            if (isFront) {
+                val rw = dims.first
+                val rh = dims.second
+                val mirror = ByteArray(rw * rh)
+                for (y in 0 until rh) {
+                    val rowStart = y * rw
+                    for (x in 0 until rw) {
+                        mirror[rowStart + (rw - 1 - x)] = rot[rowStart + x]
+                    }
+                }
+                tryDecodeLuminance(mirror, rw, rh)?.let { return it }
+            }
+            return null
+        }
+
+        fun handleScannedCode(rawCode: String) {
+            val clean = rawCode.trim()
+            if (clean.isEmpty()) return
+            if (isSaleScan) {
+                val foundId = db.findProduct(clean)
+                if (foundId == null) {
+                    val nowMs = System.currentTimeMillis()
+                    if (clean != lastNotFoundCode || nowMs - lastNotFoundMs > 1200L) {
+                        lastNotFoundCode = clean
+                        lastNotFoundMs = nowMs
+                        runOnUiThread {
+                            notFoundTv.text = "Código no encontrado: $clean"
+                            notFoundTv.visibility = View.VISIBLE
+                        }
+                    }
+                    return
+                }
+                handling = true
+                active = false
+                runOnUiThread {
+                    notFoundTv.visibility = View.GONE
+                    playScanBeep()
+                    stopCamera()
+                    if (dialog.isShowing) dialog.dismiss()
+                    scannedProductsCount++
+                    addToCart(foundId)
+                }
+                return
+            }
+            handling = true
+            active = false
+            runOnUiThread {
+                playScanBeep()
+                stopCamera()
+                if (dialog.isShowing) dialog.dismiss()
+                when (scanPurpose) {
+                    "PRODUCT_FORM", "PRODUCT" -> {
+                        productBarcodeField?.setText(clean)
+                        msg("Código escaneado: $clean")
+                    }
+                    "RETURN_RECEIPT" -> onReturnBarcodeScanned?.invoke(clean)
+                }
+            }
+        }
+
+        fun startCameraOnHolder(holder: SurfaceHolder) {
+            stopCamera()
+            active = true
+            handling = false
+            try {
+                val camInfo = android.hardware.Camera.CameraInfo()
+                var targetId = -1
+                for (i in 0 until android.hardware.Camera.getNumberOfCameras()) {
+                    android.hardware.Camera.getCameraInfo(i, camInfo)
+                    if (camInfo.facing == cameraFacing) {
                         targetId = i
                         break
                     }
@@ -3506,6 +3746,4 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-
-
-}
+   }
