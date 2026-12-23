@@ -2980,19 +2980,31 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode == reqSlidesMediaCode) { appendSlideMediaUris(data); return }
         if (uri == null) return
-        if (requestCode == reqRestoreJsonCode) {
+                if (requestCode == reqRestoreJsonCode) {
             try {
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val raw = contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    .orEmpty()
                 val summary = restoreBackupJson(raw)
                 msg(summary)
                 renderApp()
-            } catch (e: Exception) { msg("Error restaurando JSON: ${e.message ?: "archivo inválido"}") }
+            } catch (e: Exception) {
+                msg("Error restaurando JSON: ${e.message ?: "archivo inválido"}")
+            }
             return
-                }
-        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-        if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
+        }
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) { }
+        if (requestCode == reqAppIconCode) {
+            pendingAppIconSourceUri = uri
+            showAppIconEditorDialog(uri)
+            return
+        }
         if (requestCode == reqReceiptLogoCode) {
-            msg("Logo de factura actualizado"); renderApp()
+            msg("Logo de factura actualizado")
+            renderApp()
         }
     }
 }
