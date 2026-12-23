@@ -2325,23 +2325,37 @@ class MainActivity : Activity() {
         pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
     }
 
-    private fun sendReceiptToGmail(pdfFile: File, email: String, r: Receipt) {
-        try {
-            if (!pdfFile.exists()) { msg("No se encontró el archivo PDF de la factura"); return }
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", pdfFile)
-            val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.")
-            val bodyTxt = tpl.replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", money(r.total)).replace("{saldo}", money(r.pendingBalance))
-            val cleanEmail = email.trim()
-            val sendIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
-            if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) }
-            else { val chooser = Intent.createChooser(sendIntent, "Enviar factura PDF por correo"); val resInfo = packageManager.queryIntentActivities(chooser, PackageManager.MATCH_DEFAULT_ONLY); resInfo.forEach { grantUriPermission(it.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; startActivity(chooser) }
-        } catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(email)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number}"); putExtra(Intent.EXTRA_TEXT, "Factura ${r.number} por ${money(r.total)}") }, "Enviar correo")) }
+    private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val body = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", money(r.total)).replace("{saldo}", money(r.pendingBalance))
+        val sendIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, body); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
+        try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(sendIntent, "Enviar factura")) }
+        catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:$email"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, body) }, "Enviar correo")) }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        val uri = data.data ?: return
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+        when (requestCode) {
+            reqReceiptLogoCode -> {
+                try { val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }; if (bmp != null) { val outFile = File(filesDir, "receipt_logo.png"); FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }; db.setSetting("receipt_logo_path", outFile.absolutePath) } } catch (_: Exception) { }
+                db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo de factura guardado"); if (username.isNotBlank()) renderApp() else login()
+            }
+            reqAppIconCode -> { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri) }
+            reqRestoreJsonCode -> {
+                try { val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty(); msg(restoreBackupJson(raw)); if (username.isNotBlank()) renderApp() }
+                catch (e: Exception) { msg("Error al restaurar: ${e.message ?: "JSON inválido"}") }
+            }
+        }
     }
 
     private fun startBarcodeScan(purpose: String) {
         scanPurpose = purpose
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }
+        if (purpose == "SALE" && scannerMode == "BT_HID") { msg("Escáner inalámbrico listo en caja"); return }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }
         openCameraBarcodeDialog()
     }
 
@@ -2353,12 +2367,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun playScanBeep() {
-        try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).startTone(ToneGenerator.TONE_PROP_BEEP, 130) } catch (_: Exception) { }
-    }
+    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_MUSIC, 85).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) { } }
 
     @Suppress("DEPRECATION")
     private fun openCameraBarcodeDialog() {
+        val isSaleScan = scanPurpose != "PRODUCT_FORM" && scanPurpose != "PRODUCT" && scanPurpose != "RETURN_RECEIPT"
         val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2370,8 +2383,13 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(24, 27, 32))
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
         }
+        val initialStatus = when (scanPurpose) {
+            "PRODUCT_FORM", "PRODUCT" -> "Registrar producto · Escanee código"
+            "RETURN_RECEIPT" -> "Devolución · Escanee código de factura"
+            else -> "Escaneados: $scannedProductsCount · Apunte el código"
+        }
         val statusTv = TextView(this).apply {
-            text = "Escaneados: $scannedProductsCount · Apunte el código"
+            text = initialStatus
             textSize = 13.5f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -2392,7 +2410,7 @@ class MainActivity : Activity() {
         }
         val aimBox = View(this).apply {
             background = roundBg(Color.TRANSPARENT, 12f, Color.rgb(34, 197, 94))
-            layoutParams = FrameLayout.LayoutParams(dp(250f), dp(130f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(260f), dp(130f), Gravity.CENTER)
         }
 
         val bottomBar = LinearLayout(this).apply {
@@ -2419,21 +2437,28 @@ class MainActivity : Activity() {
         var handling = false
         var torchOn = false
         var isFrontCamera = false
-        var manualRotationOffset = 0
+        var lastDecodeMs = 0L
+
+        fun updateStatus(suffix: String) {
+            statusTv.text = if (isSaleScan) {
+                "Escaneados: $scannedProductsCount · $suffix"
+            } else {
+                suffix
+            }
+        }
 
         fun computeDisplayRotation(): Int {
             val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0 else windowManager.defaultDisplay.rotation
             return when (rot) { 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
         }
 
-        fun applyCameraMatrix(cam: android.hardware.Camera?, sensorOrientation: Int, front: Boolean) {
+        fun applyCameraOrientation(cam: android.hardware.Camera?, sensorOrientation: Int, front: Boolean) {
             val disp = computeDisplayRotation()
-            val baseDeg = if (front) {
+            val deg = if (front) {
                 (360 - ((sensorOrientation + disp) % 360)) % 360
             } else {
                 (sensorOrientation - disp + 360) % 360
             }
-            val deg = (baseDeg + manualRotationOffset) % 360
             try { cam?.setDisplayOrientation(deg) } catch (_: Exception) { }
         }
 
@@ -2449,141 +2474,196 @@ class MainActivity : Activity() {
             }
         }
 
+        fun rotateYuv90Cw(data: ByteArray, w: Int, h: Int): Pair<ByteArray, Pair<Int, Int>> {
+            val out = ByteArray(data.size)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val newX = h - 1 - y
+                    val newY = x
+                    out[newY * h + newX] = data[y * w + x]
+                }
+            }
+            return out to (h to w)
+        }
+
+        fun decodeFrame(data: ByteArray, w: Int, h: Int): String? {
+            val candidates = ArrayList<PlanarYUVLuminanceSource>(2)
+            val cropW = (w * 0.8f).toInt().coerceAtLeast(1)
+            val cropH = (h * 0.5f).toInt().coerceAtLeast(1)
+            val cropX = ((w - cropW) / 2).coerceAtLeast(0)
+            val cropY = ((h - cropH) / 2).coerceAtLeast(0)
+            candidates.add(PlanarYUVLuminanceSource(data, w, h, cropX, cropY, cropW, cropH, false))
+            val (rotData, rotSize) = rotateYuv90Cw(data, w, h)
+            val rw = rotSize.first; val rh = rotSize.second
+            val rCropW = (rw * 0.8f).toInt().coerceAtLeast(1)
+            val rCropH = (rh * 0.5f).toInt().coerceAtLeast(1)
+            val rCropX = ((rw - rCropW) / 2).coerceAtLeast(0)
+            val rCropY = ((rh - rCropH) / 2).coerceAtLeast(0)
+            candidates.add(PlanarYUVLuminanceSource(rotData, rw, rh, rCropX, rCropY, rCropW, rCropH, false))
+
+            for (src in candidates) {
+                barcodeReader.reset()
+                val res = try {
+                    barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(src)))
+                } catch (_: Exception) {
+                    try {
+                        barcodeReader.reset()
+                        barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(src)))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val text = res?.text?.trim().orEmpty()
+                if (text.isNotEmpty()) return text
+            }
+            return null
+        }
+
+        fun isProductBarcodeNotInvoice(code: String): Boolean {
+            val upper = code.uppercase(Locale.US)
+            if (upper.startsWith("PRD-") || upper.startsWith("PRD_")) return true
+            if (db.findSaleForReturn(code) != null) return false
+            return db.findProduct(code) != null
+        }
+
         fun startCamera() {
             stopCamera()
             handling = false
-            try {
-                val count = android.hardware.Camera.getNumberOfCameras()
-                if (count <= 0) {
-                    statusTv.text = "Escaneados: $scannedProductsCount · Sin cámara"
-                    return
+            val count = android.hardware.Camera.getNumberOfCameras()
+            if (count <= 0) {
+                updateStatus("Sin cámara")
+                return
+            }
+            val targetFacing = if (isFrontCamera) {
+                android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+            } else {
+                android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+            }
+            var camId = -1
+            var camInfo = android.hardware.Camera.CameraInfo()
+            for (i in 0 until count) {
+                val info = android.hardware.Camera.CameraInfo()
+                android.hardware.Camera.getCameraInfo(i, info)
+                if (info.facing == targetFacing) {
+                    camId = i
+                    camInfo = info
+                    break
                 }
-                val targetFacing = if (isFrontCamera) {
-                    android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
-                } else {
-                    android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+            }
+            if (camId == -1) {
+                if (isFrontCamera) {
+                    isFrontCamera = false
+                    updateStatus("Cámara frontal no disponible · Trasera")
                 }
-                var camId = -1
-                var camInfo = android.hardware.Camera.CameraInfo()
-                for (i in 0 until count) {
-                    val info = android.hardware.Camera.CameraInfo()
-                    android.hardware.Camera.getCameraInfo(i, info)
-                    if (info.facing == targetFacing) {
-                        camId = i
-                        camInfo = info
-                        break
-                    }
-                }
-                if (camId == -1) {
-                    camId = 0
-                    android.hardware.Camera.getCameraInfo(0, camInfo)
-                    isFrontCamera = camInfo.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
-                }
+                camId = 0
+                val info = android.hardware.Camera.CameraInfo()
+                android.hardware.Camera.getCameraInfo(0, info)
+                camInfo = info
+            }
 
-                val cam = android.hardware.Camera.open(camId) ?: run {
-                    statusTv.text = "Escaneados: $scannedProductsCount · Cámara ocupada"
-                    return
-                }
-                camera = cam
+            val surfaceView = SurfaceView(this)
+            previewFrame.removeAllViews()
+            previewFrame.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
+            previewFrame.addView(aimBox)
 
-                val params = cam.parameters
-                val best = params.supportedPreviewSizes
-                    ?.filter { it.width in 640..1920 && it.height in 480..1080 }
-                    ?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }
-                    ?: params.supportedPreviewSizes?.firstOrNull()
-                if (best != null) {
-                    params.setPreviewSize(best.width, best.height)
-                }
-                val focusModes = params.supportedFocusModes
-                if (focusModes != null) {
-                    when {
-                        focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
-                            params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                        focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) ->
-                            params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
-                    }
-                }
-                cam.parameters = params
-                applyCameraMatrix(cam, camInfo.orientation, isFrontCamera)
+            val openAndBind: (SurfaceHolder) -> Unit = { holder ->
+                scanExecutor.execute {
+                    var cam: android.hardware.Camera? = null
+                    try {
+                        cam = android.hardware.Camera.open(camId)
+                        if (cam == null) {
+                            runOnUiThread { updateStatus("Cámara ocupada") }
+                            return@execute
+                        }
+                        val params = cam.parameters
+                        val best = params.supportedPreviewSizes
+                            ?.filter { it.width in 640..1280 && it.height in 480..720 }
+                            ?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }
+                            ?: params.supportedPreviewSizes?.firstOrNull()
+                        if (best != null) params.setPreviewSize(best.width, best.height)
+                        val focusModes = params.supportedFocusModes
+                        if (focusModes != null) {
+                            when {
+                                focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) ->
+                                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                                focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) ->
+                                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
+                            }
+                        }
+                        cam.parameters = params
+                        applyCameraOrientation(cam, camInfo.orientation, isFrontCamera)
+                        cam.setPreviewDisplay(holder)
+                        cam.startPreview()
 
-                val surfaceView = SurfaceView(this)
-                previewFrame.removeAllViews()
-                previewFrame.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
-                previewFrame.addView(aimBox)
-                surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: SurfaceHolder) {
-                        if (camera !== cam) return
-                        try {
-                            cam.setPreviewDisplay(holder)
-                            cam.startPreview()
-                            active = true
-                            cam.setPreviewCallback { data, c ->
-                                if (!active || handling || data == null || camera !== cam) return@setPreviewCallback
-                                val size = try { c.parameters.previewSize } catch (_: Exception) { null } ?: return@setPreviewCallback
-                                val w = size.width
-                                val h = size.height
-                                val frameCopy = data.copyOf()
-                                scanExecutor.execute {
-                                    if (!active || handling) return@execute
-                                    val source = PlanarYUVLuminanceSource(frameCopy, w, h, 0, 0, w, h, false)
-                                    val result = try {
-                                        barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-                                    } catch (_: Exception) {
-                                        try {
-                                            barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source)))
-                                        } catch (_: Exception) {
-                                            null
+                        val openedCam = cam
+                        camera = openedCam
+                        active = true
+                        runOnUiThread {
+                            updateStatus(if (isFrontCamera) "Cámara frontal" else "Cámara trasera")
+                        }
+
+                        openedCam.setPreviewCallback { data, c ->
+                            if (!active || handling || data == null || camera !== openedCam) return@setPreviewCallback
+                            val now = System.currentTimeMillis()
+                            if (now - lastDecodeMs < 180L) return@setPreviewCallback
+                            lastDecodeMs = now
+                            val size = try { c.parameters.previewSize } catch (_: Exception) { null } ?: return@setPreviewCallback
+                            val w = size.width; val h = size.height
+                            val copy = data.copyOf()
+                            scanExecutor.execute {
+                                if (!active || handling) return@execute
+                                val code = decodeFrame(copy, w, h) ?: return@execute
+                                handling = true
+                                active = false
+                                runOnUiThread {
+                                    playScanBeep()
+                                    stopCamera()
+                                    if (dialog.isShowing) dialog.dismiss()
+                                    when (scanPurpose) {
+                                        "PRODUCT_FORM", "PRODUCT" -> {
+                                            productBarcodeField?.apply {
+                                                requestFocus()
+                                                setText(code)
+                                                setSelection(code.length)
+                                            }
+                                            msg("Código insertado: $code")
                                         }
-                                    }
-                                    val code = result?.text?.trim().orEmpty()
-                                    if (code.isNotEmpty() && !handling) {
-                                        handling = true
-                                        active = false
-                                        runOnUiThread {
-                                            playScanBeep()
-                                            stopCamera()
-                                            if (dialog.isShowing) dialog.dismiss()
-                                            when (scanPurpose) {
-                                                "PRODUCT_FORM", "PRODUCT" -> {
-                                                    scannedProductsCount++
-                                                    productBarcodeField?.setText(code)
-                                                    msg("Código escaneado ($scannedProductsCount): $code")
-                                                }
-                                                "RETURN_RECEIPT" -> {
-                                                    onReturnBarcodeScanned?.invoke(code)
-                                                }
-                                                else -> {
-                                                    val foundId = db.findProduct(code)
-                                                    if (foundId != null) {
-                                                        scannedProductsCount++
-                                                        addToCart(foundId)
-                                                    } else {
-                                                        msg("Código no encontrado: $code")
-                                                    }
-                                                }
+                                        "RETURN_RECEIPT" -> {
+                                            if (isProductBarcodeNotInvoice(code)) {
+                                                msg("En devolución solo se admite código de factura (no de producto)")
+                                            } else {
+                                                onReturnBarcodeScanned?.invoke(code)
+                                            }
+                                        }
+                                        else -> {
+                                            val foundId = db.findProduct(code)
+                                            if (foundId != null) {
+                                                scannedProductsCount++
+                                                addToCart(foundId)
+                                            } else {
+                                                msg("Código no encontrado: $code")
                                             }
                                         }
                                     }
                                 }
                             }
-                        } catch (e: Exception) {
-                            active = false
-                            statusTv.text = "Escaneados: $scannedProductsCount · Error: ${e.message ?: "vista previa"}"
+                        }
+                    } catch (e: Exception) {
+                        try { cam?.release() } catch (_: Exception) { }
+                        runOnUiThread {
+                            updateStatus("Error ${if (isFrontCamera) "frontal" else "trasera"}: ${e.message ?: "no disponible"}")
                         }
                     }
-
-                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        if (camera === cam) applyCameraMatrix(cam, camInfo.orientation, isFrontCamera)
-                    }
-
-                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        stopCamera()
-                    }
-                })
-            } catch (e: Exception) {
-                stopCamera()
-                statusTv.text = "Escaneados: $scannedProductsCount · Error: ${e.message ?: "cámara"}"
+                }
             }
+
+            surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) = openAndBind(holder)
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    camera?.let { applyCameraOrientation(it, camInfo.orientation, isFrontCamera) }
+                }
+                override fun surfaceDestroyed(holder: SurfaceHolder) = stopCamera()
+            })
         }
 
         btnTorch.setOnClickListener {
@@ -2605,10 +2685,10 @@ class MainActivity : Activity() {
         }
         btnRotate.setOnClickListener {
             isFrontCamera = !isFrontCamera
-            manualRotationOffset = 0
             torchOn = false
-            statusTv.text = "Escaneados: $scannedProductsCount · ${if (isFrontCamera) "Cámara frontal" else "Cámara trasera"}"
-            startCamera()
+            updateStatus("Cambiando a ${if (isFrontCamera) "frontal" else "trasera"}...")
+            stopCamera()
+            root.postDelayed({ startCamera() }, 220L)
         }
         btnCloseScan.setOnClickListener {
             stopCamera()
@@ -2624,34 +2704,5 @@ class MainActivity : Activity() {
         dialog.window?.setLayout((dm.widthPixels * 0.94f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         dialog.show()
         root.post { startCamera() }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || data == null) return
-        val uri = data.data ?: return
-        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-        if (requestCode == reqRestoreJsonCode) {
-            try {
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (raw.isBlank()) { msg("El archivo de respaldo está vacío"); return }
-                msg(restoreBackupJson(raw))
-                renderApp()
-            } catch (e: Exception) { msg("Error al restaurar JSON: ${e.message ?: "formato inválido"}") }
-            return
-        }
-        if (requestCode == reqAppIconCode) {
-            if (role != "ADMIN") { msg("Solo el administrador puede cambiar el icono de la app"); return }
-            pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return
-        }
-        if (requestCode == reqReceiptLogoCode) {
-            try {
-                val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: throw IllegalArgumentException("No se pudo leer la imagen")
-                val file = File(filesDir, "receipt_logo.png"); FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                db.setSetting("receipt_logo_path", file.absolutePath); db.setSetting("receipt_logo_uri", uri.toString())
-                msg("Logotipo guardado"); renderApp()
-            } catch (e: Exception) { msg(e.message ?: "Error al guardar logotipo") }
-        }
     }
 }
