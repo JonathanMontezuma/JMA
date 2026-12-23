@@ -2933,8 +2933,9 @@ class MainActivity : Activity() {
                 try {
                     @Suppress("DEPRECATION") val cam = android.hardware.Camera.open(); camera = cam
                     val params = cam.parameters
-                    if (params.supportedFocusMode?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
+    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    }
                     }
                     cam.parameters = params; cam.setDisplayOrientation(90); cam.setPreviewDisplay(holder); cam.startPreview()
                     cam.setPreviewCallback(object : android.hardware.Camera.PreviewCallback {
