@@ -2921,7 +2921,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun startBarcodeScan(purpose: String = "SALE") {
+        private fun startBarcodeScan(purpose: String = "SALE") {
         scanPurpose = purpose
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen); val root = FrameLayout(this); val surface = SurfaceView(this); root.addView(surface)
@@ -2934,8 +2934,7 @@ class MainActivity : Activity() {
                     @Suppress("DEPRECATION") val cam = android.hardware.Camera.open(); camera = cam
                     val params = cam.parameters
                     if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                    }
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
                     }
                     cam.parameters = params; cam.setDisplayOrientation(90); cam.setPreviewDisplay(holder); cam.startPreview()
                     cam.setPreviewCallback(object : android.hardware.Camera.PreviewCallback {
@@ -2966,7 +2965,7 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { camera?.setPreviewCallback(null); camera?.stopPreview(); camera?.release(); camera = null }; dialog.show()
     }
 
-        private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 140) } catch (_: Exception) { } }
+    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 140) } catch (_: Exception) { } }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -2980,10 +2979,10 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode == reqSlidesMediaCode) { appendSlideMediaUris(data); return }
         if (uri == null) return
-                        if (requestCode == reqRestoreJsonCode) {
+        if (requestCode == reqRestoreJsonCode) {
             try {
                 val raw = contentResolver.openInputStream(uri)?.use { stream ->
-                    InputStreamReader(stream, Charsets.UTF_8).readText()
+                    stream.bufferedReader(Charsets.UTF_8).readText()
                 }.orEmpty()
                 val summary = restoreBackupJson(raw)
                 msg(summary)
@@ -2993,8 +2992,6 @@ class MainActivity : Activity() {
             }
             return
         }
-
-
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Exception) { }
