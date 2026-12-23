@@ -2990,10 +2990,9 @@ class MainActivity : Activity() {
             return
         }
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-        if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
-                if (requestCode == reqReceiptLogoCode) {
+                if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
+        if (requestCode == reqReceiptLogoCode) {
             msg("Logo de factura actualizado"); renderApp()
         }
-
-        }
     }
+}
