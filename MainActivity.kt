@@ -2980,8 +2980,8 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode == reqSlidesMediaCode) { appendSlideMediaUris(data); return }
         if (uri == null) return
-                if (requestCode == reqRestoreJsonCode) {
-                        try {
+                        if (requestCode == reqRestoreJsonCode) {
+            try {
                 val raw = contentResolver.openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)
                     ?.use { reader -> reader.readText() }
@@ -2992,7 +2992,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 msg("Error restaurando JSON: ${e.message ?: "archivo inválido"}")
             }
-
+            return
         }
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
