@@ -2318,57 +2318,209 @@ class MainActivity : Activity() {
     private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", money(r.total)).replace("{saldo}", money(r.pendingBalance))
-        val baseIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - ${db.setting("business_name", "JMA Montezuma")}"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val baseIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email)); putExtra(Intent.EXTRA_SUBJECT, "Comprobante ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
         try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(baseIntent, "Enviar comprobante")) }
-        catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(email)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number}"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
+        catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(email)}"); putExtra(Intent.EXTRA_SUBJECT, "Comprobante ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
     }
 
-    private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode) else openCameraBarcodeDialog() }
-    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_MUSIC, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 160) } catch (_: Exception) { } }
+    private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; playScanBeep(); if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode) else openCameraBarcodeDialog() }
+    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_MUSIC, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) { } }
 
     @Suppress("DEPRECATION")
     private fun openCameraBarcodeDialog() {
-        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen); val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }; val surfaceView = SurfaceView(this); root.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
-        val previewFrame = FrameLayout(this); root.addView(previewFrame, FrameLayout.LayoutParams(-1, -1))
-        val aimBox = View(this).apply { background = roundBg(Color.TRANSPARENT, 12f, Color.rgb(34, 197, 94)); layoutParams = FrameLayout.LayoutParams(dp(280f), dp(140f), Gravity.CENTER) }; root.addView(aimBox)
-        val statusTv = TextView(this).apply { text = "Apunte el código de barras"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; background = roundBg(Color.argb(170, 0, 0, 0), 10f); setPadding(dp(14f), dp(10f), dp(14f), dp(10f)); layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(46f) } }; root.addView(statusTv)
-        val btnTorch = Button(this).apply { text = "Linterna"; isAllCaps = false }; val btnRotate = Button(this).apply { text = "Girar"; isAllCaps = false }; val btnCloseScan = Button(this).apply { text = "Cerrar"; isAllCaps = false }
-        val bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; addView(btnTorch); addView(btnRotate); addView(btnCloseScan); layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32f) } }; root.addView(bottomBar)
-        var camera: android.hardware.Camera? = null; var active = true; var handling = false; var torchOn = false; var isFrontCamera = false; var displayRotationDeg = 90; var previewWidth = 1; var previewHeight = 1
-        fun computeDisplayRotation(): Int { val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0 else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation; val deg = when (rot) { android.view.Surface.ROTATION_90 -> 90; android.view.Surface.ROTATION_180 -> 180; android.view.Surface.ROTATION_270 -> 270; else -> 0 }; return (90 - deg + 360) % 360 }
-        fun applyCameraMatrix() { val vw = previewFrame.width.toFloat(); val vh = previewFrame.height.toFloat(); if (vw <= 0f || vh <= 0f || previewWidth <= 0 || previewHeight <= 0) return; val rotated = displayRotationDeg == 90 || displayRotationDeg == 270; val srcW = if (rotated) previewHeight.toFloat() else previewWidth.toFloat(); val srcH = if (rotated) previewWidth.toFloat() else previewHeight.toFloat(); val scale = maxOf(vw / srcW, vh / srcH); val scaledW = srcW * scale; val scaledH = srcH * scale; val matrix = Matrix().apply { postScale(scaledW / vw, scaledH / vh, vw / 2f, vh / 2f); if (isFrontCamera) postScale(-1f, 1f, vw / 2f, vh / 2f) }; surfaceView.setTransform(matrix) }
-        fun stopCamera() { active = false; try { camera?.setPreviewCallback(null) } catch (_: Exception) { }; try { camera?.stopPreview() } catch (_: Exception) { }; try { camera?.release() } catch (_: Exception) { }; camera = null }
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val previewFrame = FrameLayout(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }
+        val aimBox = View(this).apply {
+            background = roundBg(Color.TRANSPARENT, 12f, Color.rgb(34, 197, 94))
+            layoutParams = FrameLayout.LayoutParams(dp(280f), dp(150f), Gravity.CENTER)
+        }
+        val statusTv = TextView(this).apply {
+            text = "Apunte el código de barras"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16f), dp(42f), dp(16f), dp(12f))
+        }
+        val btnTorch = Button(this).apply { text = "Linterna"; isAllCaps = false }
+        val btnRotate = Button(this).apply { text = "Rotar"; isAllCaps = false }
+        val btnCloseScan = Button(this).apply { text = "Cerrar"; isAllCaps = false }
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12f), dp(12f), dp(12f), dp(24f))
+            layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        }
+        bottomBar.addView(btnTorch)
+        bottomBar.addView(btnRotate)
+        bottomBar.addView(btnCloseScan)
+
+        var camera: android.hardware.Camera? = null
+        var active = true
+        var handling = false
+        var torchOn = false
+        var isFrontCamera = false
+        var cameraRotationDeg = 90
+
+        fun computeDisplayRotation(): Int {
+            @Suppress("DEPRECATION")
+            val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0 else windowManager.defaultDisplay.rotation
+            return when (rot) { 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
+        }
+
+        fun applyCameraMatrix(cam: android.hardware.Camera?) {
+            val c = cam ?: return
+            val deg = (cameraRotationDeg - computeDisplayRotation() + 360) % 360
+            try { c.setDisplayOrientation(deg) } catch (_: Exception) { }
+        }
+
+        fun stopCamera() {
+            active = false
+            try { camera?.setPreviewCallback(null) } catch (_: Exception) { }
+            try { camera?.stopPreview() } catch (_: Exception) { }
+            try { camera?.release() } catch (_: Exception) { }
+            camera = null
+        }
+
         fun startCamera() {
-            stopCamera(); active = true; handling = false
+            stopCamera()
+            active = true
+            handling = false
             try {
-                val count = android.hardware.Camera.getNumberOfCameras(); var camId = -1
-                for (i in 0 until count) { val info = android.hardware.Camera.CameraInfo(); android.hardware.Camera.getCameraInfo(i, info); if (!isFrontCamera && info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) { camId = i; break } if (isFrontCamera && info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) { camId = i; break } }
-                if (camId == -1 && count > 0) camId = 0; if (camId == -1) { statusTv.text = "Cámara no disponible"; return }
-                val cam = android.hardware.Camera.open(camId); camera = cam; displayRotationDeg = computeDisplayRotation(); cam.setDisplayOrientation(displayRotationDeg)
-                val params = cam.parameters; val best = params.supportedPreviewSizes?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }
-                if (best != null) { params.setPreviewSize(best.width, best.height); previewWidth = best.width; previewHeight = best.height }
-                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                cam.parameters = params; applyCameraMatrix(); cam.setPreviewDisplay(surfaceView.holder); cam.startPreview()
-                cam.setPreviewCallback { data, c ->
-                    if (!active || handling || data == null) return@setPreviewCallback
-                    val size = c.parameters.previewSize ?: return@setPreviewCallback; val w = size.width; val h = size.height; val frame = data.copyOf(data.size)
-                    scanExecutor.execute {
-                        if (!active || handling) return@execute
-                        val source = PlanarYUVLuminanceSource(frame, w, h, 0, 0, w, h, false)
-                        val result = try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source))) } catch (_: Exception) { try { barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source))) } catch (_: Exception) { null } } finally { barcodeReader.reset() }
-                        val code = result?.text?.trim().orEmpty()
-                        if (code.isNotEmpty()) { handling = true; active = false; runOnUiThread { playScanBeep(); stopCamera(); dialog.dismiss(); consumeExternalScanCode(code) } }
+                val count = android.hardware.Camera.getNumberOfCameras()
+                var camId = -1
+                val targetFacing = if (isFrontCamera) {
+                    android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+                } else {
+                    android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+                }
+                for (i in 0 until count) {
+                    val info = android.hardware.Camera.CameraInfo()
+                    android.hardware.Camera.getCameraInfo(i, info)
+                    if (info.facing == targetFacing) {
+                        camId = i
+                        break
                     }
                 }
-            } catch (_: Exception) { statusTv.text = "No se pudo abrir la cámara" }
+                if (camId == -1 && count > 0) camId = 0
+                if (camId == -1) {
+                    statusTv.text = "Cámara no disponible"
+                    return
+                }
+                val cam = android.hardware.Camera.open(camId)
+                camera = cam
+                val params = cam.parameters
+                val best = params.supportedPreviewSizes?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }
+                if (best != null) {
+                    params.setPreviewSize(best.width, best.height)
+                }
+                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
+                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                }
+                cam.parameters = params
+                applyCameraMatrix(cam)
+
+                val surfaceView = SurfaceView(this)
+                previewFrame.removeAllViews()
+                previewFrame.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
+                surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        try {
+                            cam.setPreviewDisplay(holder)
+                            cam.startPreview()
+                            cam.setPreviewCallback { data, c ->
+                                if (!active || handling || data == null) return@setPreviewCallback
+                                val size = c.parameters.previewSize ?: return@setPreviewCallback
+                                val w = size.width
+                                val h = size.height
+                                scanExecutor.execute {
+                                    if (!active || handling) return@execute
+                                    val source = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
+                                    val result = try {
+                                        barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+                                    } catch (_: Exception) {
+                                        try {
+                                            barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source)))
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                    val code = result?.text?.trim().orEmpty()
+                                    if (code.isNotEmpty()) {
+                                        handling = true
+                                        active = false
+                                        runOnUiThread {
+                                            playScanBeep()
+                                            stopCamera()
+                                            dialog.dismiss()
+                                            when (scanPurpose) {
+                                                "PRODUCT_FORM", "PRODUCT" -> {
+                                                    productBarcodeField?.setText(code)
+                                                    msg("Código escaneado: $code")
+                                                }
+                                                "RETURN_RECEIPT" -> {
+                                                    onReturnBarcodeScanned?.invoke(code)
+                                                }
+                                                else -> {
+                                                    val foundId = db.findProduct(code)
+                                                    if (foundId != null) addToCart(foundId) else msg("Código no encontrado: $code")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            statusTv.text = "No se pudo abrir la cámara"
+                        }
+                    }
+
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        applyCameraMatrix(cam)
+                    }
+
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        stopCamera()
+                    }
+                })
+            } catch (_: Exception) {
+                statusTv.text = "No se pudo abrir la cámara"
+            }
         }
-        btnTorch.setOnClickListener { if (isFrontCamera) return@setOnClickListener; try { val cam = camera ?: return@setOnClickListener; val p = cam.parameters; torchOn = !torchOn; p.flashMode = if (torchOn) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF; cam.parameters = p } catch (_: Exception) { } }
-        btnRotate.setOnClickListener { isFrontCamera = !isFrontCamera; torchOn = false; startCamera() }
-        btnCloseScan.setOnClickListener { stopCamera(); dialog.dismiss() }
-        previewFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyCameraMatrix() }
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback { override fun surfaceCreated(holder: SurfaceHolder) { startCamera() }; override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { applyCameraMatrix() }; override fun surfaceDestroyed(holder: SurfaceHolder) { stopCamera() } })
-        dialog.setOnDismissListener { stopCamera() }; dialog.setContentView(root); dialog.show()
+
+        btnTorch.setOnClickListener {
+            if (isFrontCamera) return@setOnClickListener
+            try {
+                val cam = camera ?: return@setOnClickListener
+                val p = cam.parameters
+                torchOn = !torchOn
+                p.flashMode = if (torchOn) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF
+                cam.parameters = p
+            } catch (_: Exception) { }
+        }
+        btnRotate.setOnClickListener {
+            cameraRotationDeg = (cameraRotationDeg + 90) % 360
+            if (cameraRotationDeg == 0 && !isFrontCamera) {
+                isFrontCamera = true
+                torchOn = false
+            } else if (cameraRotationDeg == 90 && isFrontCamera) {
+                isFrontCamera = false
+            }
+            startCamera()
+        }
+        btnCloseScan.setOnClickListener {
+            stopCamera()
+            dialog.dismiss()
+        }
+        dialog.setOnDismissListener { stopCamera() }
+
+        root.addView(previewFrame)
+        root.addView(aimBox)
+        root.addView(statusTv)
+        root.addView(bottomBar)
+        dialog.setContentView(root)
+        dialog.show()
+        startCamera()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) { super.onRequestPermissionsResult(requestCode, permissions, grantResults); if (requestCode == reqCameraCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) openCameraBarcodeDialog() }
@@ -2378,20 +2530,10 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        if (requestCode == reqAppIconCode) {
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-            pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return
-        }
+        if (requestCode == reqAppIconCode) { try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }; pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
         if (requestCode == reqReceiptLogoCode) {
             try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-            try {
-                val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                if (bmp != null) {
-                    val outFile = File(filesDir, "receipt_logo.png")
-                    FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    db.setSetting("receipt_logo_path", outFile.absolutePath)
-                }
-            } catch (_: Exception) { }
+            try { val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }; if (bmp != null) { val outFile = File(filesDir, "receipt_logo.png"); FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }; db.setSetting("receipt_logo_path", outFile.absolutePath) } } catch (_: Exception) { }
             db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo guardado"); renderApp(); return
         }
         if (requestCode == reqRestoreJsonCode) {
