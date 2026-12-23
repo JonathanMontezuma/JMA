@@ -2988,7 +2988,7 @@ class MainActivity : Activity() {
                 renderApp()
             } catch (e: Exception) { msg("Error restaurando JSON: ${e.message ?: "archivo inválido"}") }
             return
-        }
+                }
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
         if (requestCode == reqAppIconCode) { pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
         if (requestCode == reqReceiptLogoCode) {
