@@ -470,8 +470,17 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
 
     fun deleteCustomer(cedula: String) = writableDatabase.delete("customers", "cedula=?", arrayOf(cedula))
 
-    fun customer(c: String): Array<String>? = readableDatabase.rawQuery("SELECT name,email,cedula FROM customers WHERE cedula=?", arrayOf(c.trim())).use {
-        if (it.moveToFirst()) arrayOf(it.getString(0), it.getString(1), it.getString(2)) else null
+    fun customer(c: String): Array<String>? {
+        val clean = c.trim()
+        if (clean.isEmpty()) return null
+        readableDatabase.rawQuery("SELECT name,email,cedula FROM customers WHERE cedula=?", arrayOf(clean)).use {
+            if (it.moveToFirst()) return arrayOf(it.getString(0), it.getString(1), it.getString(2))
+        }
+        val norm = clean.replace("-", "").replace(" ", "")
+        return readableDatabase.rawQuery(
+            "SELECT name,email,cedula FROM customers WHERE REPLACE(REPLACE(cedula,'-',''),' ','')=? LIMIT 1",
+            arrayOf(norm)
+        ).use { if (it.moveToFirst()) arrayOf(it.getString(0), it.getString(1), it.getString(2)) else null }
     }
 
     fun createGiftCard(cedula: String, suffix5: String, balance: Double, template: String, actor: String): GiftCardRecord {
@@ -1324,19 +1333,44 @@ class MainActivity : Activity() {
         if (selectedSalesCategory == null) fillCategories() else fillProductsInCategory(selectedSalesCategory!!)
         left.addView(listBox); split.addView(leftScroll)
 
-        val rightScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -1, 0.56f); isFillViewport = false; isFocusableInTouchMode = false; descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
+        // FIX: no bloquear foco en rightScroll para que custInput abra el teclado en Caja.
+        val rightScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -1, 0.56f)
+            isFillViewport = false
+        }
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(12f), dp(12f), dp(12f), dp(12f)); layoutParams = LinearLayout.LayoutParams(-1, -2) }
         rightScroll.addView(right)
 
         right.addView(TextView(this).apply { text = "Caja"; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
-        val custInput = EditText(this).apply { hint = "Cédula afiliado (opcional)"; setText(selectedCedula ?: ""); setTextColor(ink); setHintTextColor(muted); background = roundBg(bgGray, 8f); setPadding(dp(8f), dp(8f), dp(8f), dp(8f)) }
+        val custInput = EditText(this).apply {
+            hint = "Cédula afiliado (opcional)"
+            setText(selectedCedula ?: "")
+            setTextColor(ink)
+            setHintTextColor(muted)
+            background = roundBg(bgGray, 8f)
+            setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+            isEnabled = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener {
+                requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
         right.addView(custInput)
         right.addView(TextView(this).apply { text = selectedCustomer?.let { "Afiliado: ${it[0]} (${it[2]})" } ?: "Consumidor final"; textSize = 12f; setTextColor(muted); setPadding(0, dp(4f), 0, dp(4f)) })
 
         val custActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4f) } }
         custActions.addView(Button(this).apply {
             text = "Buscar ID"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 8f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4f) }
-            setOnClickListener { val ced = custInput.text.toString().trim(); if (ced.isEmpty()) { selectedCustomer = null; selectedCedula = null; msg("Consumidor Final"); renderApp(); return@setOnClickListener }; val found = db.customer(ced); if (found == null) msg("No se encontró afiliado con esa cédula") else AlertDialog.Builder(this@MainActivity).setTitle("Seleccionar afiliado").setMessage("Cédula: ${found[2]}\nNombre: ${found[0]}").setPositiveButton("Seleccionar") { _, _ -> selectedCustomer = found; selectedCedula = found[2]; msg("Descuentos de afiliado aplicados"); renderApp() }.setNegativeButton("Consumidor final") { _, _ -> selectedCustomer = null; selectedCedula = null; renderApp() }.show() }
+            setOnClickListener {
+                val ced = custInput.text.toString().trim()
+                if (ced.isEmpty()) { selectedCustomer = null; selectedCedula = null; msg("Consumidor Final"); renderApp(); return@setOnClickListener }
+                val found = db.customer(ced)
+                if (found == null) msg("No se encontró afiliado con esa cédula")
+                else AlertDialog.Builder(this@MainActivity).setTitle("Seleccionar afiliado").setMessage("Cédula: ${found[2]}\nNombre: ${found[0]}").setPositiveButton("Seleccionar") { _, _ -> selectedCustomer = found; selectedCedula = found[2]; msg("Descuentos de afiliado aplicados"); renderApp() }.setNegativeButton("Consumidor final") { _, _ -> selectedCustomer = null; selectedCedula = null; renderApp() }.show()
+            }
         })
         custActions.addView(Button(this).apply {
             text = "Afiliar"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 8f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
