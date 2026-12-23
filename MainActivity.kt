@@ -2980,18 +2980,11 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode == reqSlidesMediaCode) { appendSlideMediaUris(data); return }
         if (uri == null) return
-                if (requestCode == reqRestoreJsonCode) {
+                        if (requestCode == reqRestoreJsonCode) {
             try {
-                val stream = contentResolver.openInputStream(uri)
-                val raw: String = if (stream != null) {
-                    try {
-                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
-                    } finally {
-                        stream.close()
-                    }
-                } else {
-                    ""
-                }
+                val raw = contentResolver.openInputStream(uri)?.use { stream ->
+                    InputStreamReader(stream, Charsets.UTF_8).readText()
+                }.orEmpty()
                 val summary = restoreBackupJson(raw)
                 msg(summary)
                 renderApp()
@@ -3000,6 +2993,7 @@ class MainActivity : Activity() {
             }
             return
         }
+
 
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
