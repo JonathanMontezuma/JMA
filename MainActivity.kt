@@ -51,10 +51,13 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.io.PrintWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
@@ -75,6 +78,7 @@ private val PRODUCT_CATEGORIES = listOf(
 private val WEEKDAY_CODES = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 private val WEEKDAY_LABELS = listOf("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+private const val PRD_JSON_PREFIX = "PRD_JSON|"
 
 private fun currentSystemDayCode(): String {
     return when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
@@ -392,6 +396,88 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
             put("promo_buy", promoBuy); put("promo_pay", promoPay); put("promo_scope", promoScope)
             put("second_discount", secondDiscount); put("second_scope", secondScope)
         }, "id=?", arrayOf(id.toString()))
+    }
+
+    fun upsertProductFromBt(obj: JSONObject, actor: String): String {
+        val name = obj.optString("name", "").trim()
+        require(name.isNotBlank()) { "Falta el nombre del producto" }
+        val rawCat = obj.optString("category", "Alimentos").trim()
+        val category = if (rawCat in PRODUCT_CATEGORIES) rawCat else "Alimentos"
+        val price = obj.optDouble("price", 0.0).coerceAtLeast(0.0)
+        val stockVal = obj.optDouble("stock", 0.0).coerceAtLeast(0.0)
+        val stockMode = obj.optString("stockMode", "SET").trim().uppercase(Locale.US)
+        val weight = obj.optDouble("weight", 0.0).coerceAtLeast(0.0)
+        val barcode = obj.optString("barcode", "").trim()
+        val taxRaw = obj.optDouble("tax", 0.0)
+        val tax = if (taxRaw in listOf(0.0, 7.0, 10.0, 15.0)) taxRaw else 0.0
+        val discount = obj.optDouble("discount", 0.0).coerceIn(0.0, 50.0)
+        val discountScope = obj.optString("discountScope", "AFILIADO").trim().uppercase(Locale.US).let { if (it == "GENERAL") "GENERAL" else "AFILIADO" }
+        val discountDays = obj.optString("discountDays", "").trim()
+        val minDiscAmt = obj.optDouble("minDiscountAmount", 0.0).coerceAtLeast(0.0)
+        val minDiscScope = obj.optString("minDiscountScope", "AFILIADO").trim().uppercase(Locale.US).let { if (it == "GENERAL") "GENERAL" else "AFILIADO" }
+        val promoBuy = obj.optInt("promoBuy", 0).coerceAtLeast(0)
+        val promoPay = obj.optInt("promoPay", 0).coerceAtLeast(0)
+        val promoScope = obj.optString("promoScope", "AFILIADO").trim().uppercase(Locale.US).let { if (it == "GENERAL") "GENERAL" else "AFILIADO" }
+        val secDisc = obj.optDouble("secondDiscount", 0.0).coerceIn(0.0, 50.0)
+        val secScope = obj.optString("secondScope", "AFILIADO").trim().uppercase(Locale.US).let { if (it == "GENERAL") "GENERAL" else "AFILIADO" }
+
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            val existingRow = if (barcode.isNotEmpty()) {
+                d.rawQuery("SELECT id,stock FROM products WHERE barcode=? LIMIT 1", arrayOf(barcode)).use {
+                    if (it.moveToFirst()) Pair(it.getLong(0), it.getDouble(1)) else null
+                }
+            } else {
+                d.rawQuery("SELECT id,stock FROM products WHERE LOWER(name)=LOWER(?) AND active=1 LIMIT 1", arrayOf(name)).use {
+                    if (it.moveToFirst()) Pair(it.getLong(0), it.getDouble(1)) else null
+                }
+            }
+
+            val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+            if (existingRow != null) {
+                val (id, curStock) = existingRow
+                val newStock = if (stockMode == "ADD") curStock + stockVal else stockVal
+                validateProductRules(category, tax, discount, minDiscAmt, promoBuy, promoPay, secDisc)
+                d.update("products", ContentValues().apply {
+                    put("name", name); put("category", category); put("price", price); put("stock", newStock); put("weight", weight)
+                    if (barcode.isBlank()) putNull("barcode") else put("barcode", barcode)
+                    put("tax", tax); put("discount", discount); put("discount_scope", discountScope); put("discount_days", discountDays)
+                    put("min_discount_amount", minDiscAmt); put("min_discount_scope", minDiscScope)
+                    put("promo_buy", promoBuy); put("promo_pay", promoPay); put("promo_scope", promoScope)
+                    put("second_discount", secDisc); put("second_scope", secScope); put("active", 1)
+                }, "id=?", arrayOf(id.toString()))
+                val delta = newStock - curStock
+                if (kotlin.math.abs(delta) > 0.0001) {
+                    d.insert("stock_movements", null, ContentValues().apply {
+                        put("product_id", id); put("product_name", name); put("delta", delta)
+                        put("reason", "Sync BT SPP ($stockMode)"); put("actor", actor); put("date", now)
+                    })
+                }
+                d.setTransactionSuccessful()
+                return "Actualizado por BT: $name"
+            } else {
+                validateProductRules(category, tax, discount, minDiscAmt, promoBuy, promoPay, secDisc)
+                val newId = d.insertOrThrow("products", null, ContentValues().apply {
+                    put("name", name); put("category", category); put("price", price); put("stock", stockVal); put("weight", weight)
+                    if (barcode.isBlank()) putNull("barcode") else put("barcode", barcode)
+                    put("tax", tax); put("discount", discount); put("discount_scope", discountScope); put("discount_days", discountDays)
+                    put("min_discount_amount", minDiscAmt); put("min_discount_scope", minDiscScope)
+                    put("promo_buy", promoBuy); put("promo_pay", promoPay); put("promo_scope", promoScope)
+                    put("second_discount", secDisc); put("second_scope", secScope); put("active", 1)
+                })
+                if (stockVal > 0.0) {
+                    d.insert("stock_movements", null, ContentValues().apply {
+                        put("product_id", newId); put("product_name", name); put("delta", stockVal)
+                        put("reason", "Alta por BT SPP"); put("actor", actor); put("date", now)
+                    })
+                }
+                d.setTransactionSuccessful()
+                return "Registrado por BT: $name"
+            }
+        } finally {
+            d.endTransaction()
+        }
     }
 
     fun deleteProduct(id: Long) = writableDatabase.execSQL("UPDATE products SET active=0 WHERE id=?", arrayOf(id))
@@ -800,6 +886,18 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
     fun setting(k: String, default: String = "") = readableDatabase.rawQuery("SELECT v FROM settings WHERE k=?", arrayOf(k)).use { if (it.moveToFirst()) it.getString(0) else default }
     fun setSetting(k: String, v: String) = writableDatabase.insertWithOnConflict("settings", null, ContentValues().apply { put("k", k); put("v", v) }, SQLiteDatabase.CONFLICT_REPLACE)
 
+    fun allExportableSettings(): Map<String, String> = readableDatabase.rawQuery(
+        "SELECT k,v FROM settings WHERE k NOT LIKE 'seller_name_%'", null
+    ).use { c ->
+        val map = LinkedHashMap<String, String>()
+        while (c.moveToNext()) {
+            val k = c.getString(0) ?: continue
+            if (k == "app_icon_path" || k == "receipt_logo_path") continue
+            map[k] = c.getString(1) ?: ""
+        }
+        map
+    }
+
     fun reportForDates(from: String, to: String): String {
         require(from.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && to.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && from <= to)
         val start = "$from 00:00:00"; val end = "$to 23:59:59"; val d = readableDatabase
@@ -840,6 +938,7 @@ class MainActivity : Activity() {
     private var invoiceFilterYear = ""; private var invoiceFilterMonth = ""; private var invoiceFilterDay = ""
     private var scannerMode = "CAMERA"; private var btConnectedDeviceName = ""; private var btServerRunning = false
     private var btServerSocket: BluetoothServerSocket? = null; private var btClientSocket: BluetoothSocket? = null
+    private var btSenderAddress: String = ""
     private val btStopFlag = AtomicBoolean(false); private val btExecutor = Executors.newSingleThreadExecutor()
     private val cart = mutableListOf<CartLine>()
     private var salesLeftScrollY = 0
@@ -859,6 +958,7 @@ class MainActivity : Activity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) window.statusBarColor = redPure
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT; db = PosDb(this)
+        btSenderAddress = db.setting("bt_peer_address", "")
         if (db.countUsers() == 0) firstAdmin() else login()
     }
 
@@ -877,11 +977,89 @@ class MainActivity : Activity() {
 
     private fun consumeExternalScanCode(rawCode: String) {
         val clean = rawCode.trim(); if (clean.isEmpty()) return
+        if (clean.startsWith(PRD_JSON_PREFIX)) {
+            val jsonPart = clean.removePrefix(PRD_JSON_PREFIX).trim()
+            runOnUiThread {
+                try {
+                    val obj = JSONObject(jsonPart)
+                    val statusMsg = db.upsertProductFromBt(obj, sellerDisplay())
+                    playScanBeep()
+                    msg(statusMsg)
+                    if (activeTab == "Artículos" || (activeTab == "Ventas" && selectedSalesCategory != null)) {
+                        renderApp()
+                    }
+                } catch (e: Exception) {
+                    msg("Error PRD_JSON: ${e.message ?: "JSON inválido"}")
+                }
+            }
+            return
+        }
         runOnUiThread {
             when (scanPurpose) {
                 "PRODUCT_FORM", "PRODUCT" -> { playScanBeep(); productBarcodeField?.setText(clean); msg("Código escaneado: $clean") }
                 "RETURN_RECEIPT" -> { playScanBeep(); onReturnBarcodeScanned?.invoke(clean) }
                 else -> { val foundId = db.findProduct(clean); if (foundId != null) { playScanBeep(); addToCart(foundId); msg("Agregado por BT: $clean") } else msg("Código no encontrado: $clean") }
+            }
+        }
+    }
+
+    private fun buildProductPayloadJson(p: Array<String>, stockMode: String = "SET"): String {
+        val obj = JSONObject().apply {
+            put("name", p[1])
+            put("price", p[2].toDoubleOrNull() ?: 0.0)
+            put("stock", p[3].toDoubleOrNull() ?: 0.0)
+            put("stockMode", stockMode)
+            put("barcode", p[4])
+            put("tax", p[5].toDoubleOrNull() ?: 0.0)
+            put("discount", p[6].toDoubleOrNull() ?: 0.0)
+            put("weight", p[7].toDoubleOrNull() ?: 0.0)
+            put("promoBuy", p[8].toIntOrNull() ?: 0)
+            put("promoPay", p[9].toIntOrNull() ?: 0)
+            put("category", p[10].ifBlank { "Alimentos" })
+            put("discountScope", p[11].ifBlank { "AFILIADO" })
+            put("promoScope", p[12].ifBlank { "AFILIADO" })
+            put("secondDiscount", p[13].toDoubleOrNull() ?: 0.0)
+            put("secondScope", p[14].ifBlank { "AFILIADO" })
+            put("discountDays", p[15])
+            put("minDiscountAmount", p[16].toDoubleOrNull() ?: 0.0)
+            put("minDiscountScope", p[17].ifBlank { "AFILIADO" })
+        }
+        return "$PRD_JSON_PREFIX${obj}"
+    }
+
+    private fun sendProductOverBluetooth(p: Array<String>, stockMode: String = "SET") {
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null || !adapter.isEnabled) { msg("Active el Bluetooth para enviar"); return }
+        val targetAddr = btSenderAddress.ifBlank { db.setting("bt_peer_address", "") }.trim()
+        val payload = buildProductPayloadJson(p, stockMode)
+        btExecutor.execute {
+            try {
+                val activeSock = btClientSocket
+                if (activeSock != null && activeSock.isConnected) {
+                    val out = PrintWriter(OutputStreamWriter(activeSock.outputStream, Charsets.UTF_8), true)
+                    out.println(payload)
+                    out.flush()
+                    runOnUiThread { msg("Enviado por BT: ${p[1]}") }
+                    return@execute
+                }
+                if (targetAddr.isBlank()) {
+                    runOnUiThread { msg("Seleccione el dispositivo destino en BT → Destino envío SPP") }
+                    return@execute
+                }
+                val device = adapter.getRemoteDevice(targetAddr)
+                val sock = device.createRfcommSocketToServiceRecord(SPP_UUID)
+                sock.connect()
+                sock.outputStream.use { os ->
+                    val writer = PrintWriter(OutputStreamWriter(os, Charsets.UTF_8), true)
+                    writer.println(payload)
+                    writer.flush()
+                }
+                try { sock.close() } catch (_: Exception) { }
+                runOnUiThread { msg("Enviado por BT: ${p[1]}") }
+            } catch (_: SecurityException) {
+                runOnUiThread { msg("Permiso Bluetooth denegado al enviar") }
+            } catch (e: Exception) {
+                runOnUiThread { msg("Error enviando BT: ${e.message ?: "conexión"}") }
             }
         }
     }
@@ -899,8 +1077,10 @@ class MainActivity : Activity() {
                     val socket = try { server.accept() } catch (_: Exception) { null } ?: break
                     btClientSocket = socket
                     val devName = try { socket.remoteDevice?.name ?: "2do Celular" } catch (_: SecurityException) { "2do Celular" }
+                    val devAddr = try { socket.remoteDevice?.address ?: "" } catch (_: SecurityException) { "" }
+                    if (devAddr.isNotBlank()) { btSenderAddress = devAddr; db.setSetting("bt_peer_address", devAddr) }
                     runOnUiThread { btConnectedDeviceName = devName; renderApp(); msg("Conectado con $devName") }
-                    BufferedReader(InputStreamReader(socket.inputStream)).use { reader -> while (!btStopFlag.get()) { val line = reader.readLine() ?: break; if (line.isNotBlank()) consumeExternalScanCode(line) } }
+                    BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).use { reader -> while (!btStopFlag.get()) { val line = reader.readLine() ?: break; if (line.isNotBlank()) consumeExternalScanCode(line) } }
                     try { socket.close() } catch (_: Exception) { }
                 }
             } catch (_: SecurityException) { runOnUiThread { msg("Permiso Bluetooth denegado") } } catch (_: Exception) { } finally { btServerRunning = false; runOnUiThread { if (username.isNotBlank()) renderApp() } }
@@ -908,13 +1088,14 @@ class MainActivity : Activity() {
     }
 
     private fun connectBluetoothPhoneClient(device: BluetoothDevice) {
-        stopBluetoothScanner(); btStopFlag.set(false); scannerMode = "BT_PHONE"; renderApp()
+        stopBluetoothScanner(); btStopFlag.set(false); scannerMode = "BT_PHONE"
+        btSenderAddress = device.address; db.setSetting("bt_peer_address", device.address); renderApp()
         btExecutor.execute {
             try {
                 val socket = device.createRfcommSocketToServiceRecord(SPP_UUID); socket.connect(); btClientSocket = socket
                 val devName = try { device.name ?: device.address } catch (_: SecurityException) { device.address }
                 runOnUiThread { btConnectedDeviceName = devName; renderApp(); msg("Emparejado con $devName") }
-                BufferedReader(InputStreamReader(socket.inputStream)).use { reader -> while (!btStopFlag.get()) { val line = reader.readLine() ?: break; if (line.isNotBlank()) consumeExternalScanCode(line) } }
+                BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).use { reader -> while (!btStopFlag.get()) { val line = reader.readLine() ?: break; if (line.isNotBlank()) consumeExternalScanCode(line) } }
             } catch (_: Exception) { runOnUiThread { msg("No se pudo conectar con el 2.º celular") } } finally { btConnectedDeviceName = ""; runOnUiThread { if (username.isNotBlank()) renderApp() } }
         }
     }
@@ -927,14 +1108,22 @@ class MainActivity : Activity() {
         if (adapter == null) { msg("Bluetooth no disponible"); return }
         val bonded = try { adapter.bondedDevices?.toList().orEmpty() } catch (_: SecurityException) { emptyList() }
         val labels = bonded.map { d -> val n = try { d.name ?: "Dispositivo BT" } catch (_: SecurityException) { "Dispositivo BT" }; "$n (${d.address})" }.toTypedArray()
-        val options = arrayOf("Escáner inalámbrico (HID / teclado BT)", "Recibir códigos de 2.º celular (Servidor BT)", "Conectar a 2.º celular emparejado", "Usar cámara del dispositivo", "Desconectar Bluetooth")
+        val options = arrayOf(
+            "Escáner inalámbrico (HID / teclado BT)",
+            "Recibir códigos y productos (Servidor BT)",
+            "Conectar a 2.º celular emparejado",
+            "Destino de envío SPP (elegir equipo)",
+            "Usar cámara del dispositivo",
+            "Desconectar Bluetooth"
+        )
         AlertDialog.Builder(this).setTitle("Configurar escáner Bluetooth").setItems(options) { _, which ->
             when (which) {
                 0 -> { stopBluetoothScanner(); scannerMode = "BT_HID"; msg("Modo escáner inalámbrico activo."); renderApp() }
                 1 -> startBluetoothPhoneServer()
                 2 -> if (bonded.isEmpty()) msg("Empareje el 2.º celular en Ajustes de Bluetooth primero") else AlertDialog.Builder(this).setTitle("Seleccionar 2.º celular").setItems(labels) { _, idx -> connectBluetoothPhoneClient(bonded[idx]) }.setNegativeButton("Cancelar", null).show()
-                3 -> { stopBluetoothScanner(); scannerMode = "CAMERA"; renderApp(); startBarcodeScan("SALE") }
-                4 -> { stopBluetoothScanner(); scannerMode = "CAMERA"; renderApp() }
+                3 -> if (bonded.isEmpty()) msg("Empareje el dispositivo en Ajustes de Bluetooth primero") else AlertDialog.Builder(this).setTitle("Destino para enviar PRD_JSON").setItems(labels) { _, idx -> btSenderAddress = bonded[idx].address; db.setSetting("bt_peer_address", btSenderAddress); msg("Destino guardado: ${labels[idx]}") }.setNegativeButton("Cancelar", null).show()
+                4 -> { stopBluetoothScanner(); scannerMode = "CAMERA"; renderApp(); startBarcodeScan("SALE") }
+                5 -> { stopBluetoothScanner(); scannerMode = "CAMERA"; renderApp() }
             }
         }.setNegativeButton("Cerrar", null).show()
     }
@@ -969,6 +1158,97 @@ class MainActivity : Activity() {
             try { unregisterReceiver(receiver) } catch (_: Exception) { }
         }
         dlg.show()
+    }
+
+    private fun buildBackupJson(): String {
+        val customersArr = JSONArray()
+        db.customers().forEach { c ->
+            customersArr.put(JSONObject().apply {
+                put("cedula", c[0])
+                put("name", c[1])
+                put("email", c[2])
+            })
+        }
+        val productsArr = JSONArray()
+        db.products().forEach { p ->
+            productsArr.put(JSONObject().apply {
+                put("name", p[1])
+                put("price", p[2].toDoubleOrNull() ?: 0.0)
+                put("stock", p[3].toDoubleOrNull() ?: 0.0)
+                put("stockMode", "SET")
+                put("barcode", p[4])
+                put("tax", p[5].toDoubleOrNull() ?: 0.0)
+                put("discount", p[6].toDoubleOrNull() ?: 0.0)
+                put("weight", p[7].toDoubleOrNull() ?: 0.0)
+                put("promoBuy", p[8].toIntOrNull() ?: 0)
+                put("promoPay", p[9].toIntOrNull() ?: 0)
+                put("category", p[10].ifBlank { "Alimentos" })
+                put("discountScope", p[11].ifBlank { "AFILIADO" })
+                put("promoScope", p[12].ifBlank { "AFILIADO" })
+                put("secondDiscount", p[13].toDoubleOrNull() ?: 0.0)
+                put("secondScope", p[14].ifBlank { "AFILIADO" })
+                put("discountDays", p[15])
+                put("minDiscountAmount", p[16].toDoubleOrNull() ?: 0.0)
+                put("minDiscountScope", p[17].ifBlank { "AFILIADO" })
+            })
+        }
+        val settingsObj = JSONObject()
+        db.allExportableSettings().forEach { (k, v) -> settingsObj.put(k, v) }
+        return JSONObject().apply {
+            put("version", 1)
+            put("exportedAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+            put("business", db.setting("business_name", "JMA Montezuma"))
+            put("customers", customersArr)
+            put("products", productsArr)
+            put("settings", settingsObj)
+        }.toString(2)
+    }
+
+    private fun restoreBackupJson(raw: String): String {
+        val root = JSONObject(raw)
+        val customersArr = root.optJSONArray("customers") ?: JSONArray()
+        val productsArr = root.optJSONArray("products") ?: JSONArray()
+        val settingsObj = root.optJSONObject("settings")
+
+        var restoredCustomers = 0
+        var restoredProducts = 0
+        var restoredSettings = 0
+
+        val d = db.writableDatabase
+        d.beginTransaction()
+        try {
+            for (i in 0 until customersArr.length()) {
+                val c = customersArr.optJSONObject(i) ?: continue
+                val ced = c.optString("cedula", "").trim()
+                val name = c.optString("name", "").trim()
+                val email = c.optString("email", "").trim()
+                if (ced.isNotEmpty() && name.isNotEmpty()) {
+                    db.upsertCustomerFromWeb(ced, name, email)
+                    restoredCustomers++
+                }
+            }
+            for (i in 0 until productsArr.length()) {
+                val p = productsArr.optJSONObject(i) ?: continue
+                if (p.optString("name", "").isNotBlank()) {
+                    db.upsertProductFromBt(p, sellerDisplay())
+                    restoredProducts++
+                }
+            }
+            if (settingsObj != null) {
+                val keys = settingsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.startsWith("seller_name_") || k == "app_icon_path" || k == "receipt_logo_path") continue
+                    db.setSetting(k, settingsObj.optString(k, ""))
+                    restoredSettings++
+                }
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+        btSenderAddress = db.setting("bt_peer_address", btSenderAddress)
+        return "Restaurado: $restoredCustomers clientes, $restoredProducts artículos, $restoredSettings ajustes"
     }
 
     private fun triggerWebSync(showToastWhenEmpty: Boolean = false) {
@@ -1333,11 +1613,7 @@ class MainActivity : Activity() {
         if (selectedSalesCategory == null) fillCategories() else fillProductsInCategory(selectedSalesCategory!!)
         left.addView(listBox); split.addView(leftScroll)
 
-        // FIX: no bloquear foco en rightScroll para que custInput abra el teclado en Caja.
-        val rightScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, -1, 0.56f)
-            isFillViewport = false
-        }
+        val rightScroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(0, -1, 0.56f); isFillViewport = false }
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(12f), dp(12f), dp(12f), dp(12f)); layoutParams = LinearLayout.LayoutParams(-1, -2) }
         rightScroll.addView(right)
 
@@ -1767,6 +2043,7 @@ class MainActivity : Activity() {
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8f), 0, dp(8f)) }
                 row.addView(TextView(this).apply { text = "${p[1]} [${p[10]}]\n${p[4]} · Peso ${p[7]} · ITBMS ${p[5]}% · Desc ${p[6]}% (${p[11]})${if (minAmt > 0.0) " · Mín ${money(minAmt)} ($minScope)" else ""}${if (p[15].isNotBlank()) " · Días: ${p[15]}" else ""}${if (pb > 1 && pp in 1 until pb) " · ${pb}x${pp} (${p[12]})" else ""}${if (secDisc > 0.0) " · 2do -${secDisc.toInt()}% (${p[14]})" else ""}"; textSize = 13f; setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
                 row.addView(TextView(this).apply { text = "${money(p[2].toDouble())}\nStock ${p[3]}"; textSize = 12f; setTextColor(muted); setPadding(dp(6f), 0, dp(6f), 0) })
+                row.addView(Button(this).apply { text = "Enviar BT"; isAllCaps = false; setOnClickListener { sendProductOverBluetooth(p, "SET") } })
                 row.addView(Button(this).apply { text = "Editar"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Editar producto (Admin)") { showProductDialog(p) } } })
                 row.addView(Button(this).apply { text = "Eliminar"; isAllCaps = false; setTextColor(redPure); setOnClickListener { adminCredentialsGate("Eliminar producto (Admin)") { db.deleteProduct(p[0].toLong()); renderApp() } } })
                 table.addView(row)
@@ -1815,7 +2092,8 @@ class MainActivity : Activity() {
         val promoScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; promoScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(12) ?: "AFILIADO").coerceAtLeast(0))
         val secDiscInp = EditText(this).apply { hint = "9. Lleva 1 y 2do descuento (1-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.getOrNull(13)?.takeIf { it != "0" } ?: "") }
         val secScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; secScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(14) ?: "AFILIADO").coerceAtLeast(0))
-        listOf<View>(name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner, minDiscCheck, minDiscBox, daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner).forEach { box.addView(it) }
+        val sendBtOnSave = CheckBox(this).apply { text = "Enviar por Bluetooth al guardar"; isChecked = false }
+        listOf<View>(name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner, minDiscCheck, minDiscBox, daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner, sendBtOnSave).forEach { box.addView(it) }
         val dlg = AlertDialog.Builder(this).setTitle(if (existing == null) "Agregar producto" else "Editar producto").setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Guardar") { _, _ ->
             try {
                 val cat = categories[catSpinner.selectedItemPosition]; val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
@@ -1825,8 +2103,17 @@ class MainActivity : Activity() {
                 val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]; val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
                 val pb = if (promoCheck.isChecked) promoBuyInp.text.toString().trim().toIntOrNull() ?: 0 else 0; val pp = if (promoCheck.isChecked) promoPayInp.text.toString().trim().toIntOrNull() ?: 0 else 0
                 val pScope = scopes[promoScopeSpinner.selectedItemPosition]; val secVal = secDiscInp.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val secScope = scopes[secScopeSpinner.selectedItemPosition]
-                if (existing == null) db.addProduct(name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
-                else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, price.text.toString().toDouble(), sVal, wVal, barcode.text.toString(), taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                val pVal = price.text.toString().replace(',', '.').toDouble(); val bVal = barcode.text.toString().trim()
+                if (existing == null) db.addProduct(name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                if (sendBtOnSave.isChecked) {
+                    val payloadRow = arrayOf(
+                        existing?.get(0) ?: "0", name.text.toString().trim(), pVal.toString(), sVal.toString(),
+                        bVal, taxVal.toString(), discVal.toString(), wVal.toString(), pb.toString(), pp.toString(),
+                        cat, dScope, pScope, secVal.toString(), secScope, selectedDays, minAmtVal.toString(), minScopeVal
+                    )
+                    sendProductOverBluetooth(payloadRow, "SET")
+                }
                 msg("Guardado"); renderApp()
             } catch (e: Exception) { msg(e.message ?: "Revise los datos del producto") }
         }.create()
@@ -1911,7 +2198,16 @@ class MainActivity : Activity() {
         invCard.addView(Button(this).apply { text = "Cierre y arqueo de caja"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Cierre y arqueo de caja (Admin)") { val c = EditText(this@MainActivity).apply { hint = "Efectivo contado"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }; AlertDialog.Builder(this@MainActivity).setTitle("Esperado: ${money(db.cashExpected())}").setView(c).setPositiveButton("Guardar") { _, _ -> msg(db.saveCashClosing(sellerDisplay(), c.text.toString().toDoubleOrNull() ?: 0.0, "")) }.show() } } })
         invCard.addView(Button(this).apply { text = "Escáner Bluetooth (inalámbrico / 2.º celular)"; isAllCaps = false; setOnClickListener { showBluetoothPairingDialog() } })
         invCard.addView(Button(this).apply { text = "Impresora Bluetooth 58 mm"; isAllCaps = false; setOnClickListener { showBluetoothPrinterSearchDialog() } })
-        invCard.addView(Button(this).apply { text = "Exportar datos"; isAllCaps = false; setOnClickListener { val dir = File(filesDir, "backups").apply { mkdirs() }; val f = File(dir, "montezuma_backup_${System.currentTimeMillis()}.json"); val biz = db.setting("business_name", "JMA Montezuma").replace("\"", "\\\""); f.writeText("{\"business\":\"$biz\",\"products\":${db.products().size},\"customers\":${db.customers().size}}"); val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", f); startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Exportar respaldo JSON")) } })
+        invCard.addView(Button(this).apply {
+            text = "Exportar datos"; isAllCaps = false
+            setOnClickListener {
+                val dir = File(filesDir, "backups").apply { mkdirs() }
+                val f = File(dir, "montezuma_backup_${System.currentTimeMillis()}.json")
+                f.writeText(buildBackupJson())
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", f)
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }, "Exportar respaldo JSON"))
+            }
+        })
         invCard.addView(Button(this).apply { text = "Restaurar respaldo JSON"; isAllCaps = false; setOnClickListener { adminCredentialsGate("Restaurar respaldo (Admin)") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }, reqRestoreJsonCode) } } })
         body.addView(invCard)
     }
@@ -2014,117 +2310,98 @@ class MainActivity : Activity() {
         if (r.method.contains("EFECTIVO") || r.method.contains("Efectivo")) { canvas.drawText("Recibido: ${money(r.received)} · Cambio: ${money(r.change)}", marginX, y, regLeft); y += 20f }
         if (r.pendingBalance > 0.0 || r.method.contains("CANCELACIÓN") || r.method.contains("ABONO")) { canvas.drawText("Saldo pendiente: ${money(r.pendingBalance)}", marginX, y, boldLeft); y += 20f }
         val barcodeDigits = numericInvoiceBarcode(r.number, r.date)
-        generateBarcodeBitmap(barcodeDigits, 440, 84)?.let { bBmp -> y += 12f; canvas.drawBitmap(bBmp, Matrix().apply { postScale(360f / bBmp.width.coerceAtLeast(1), 68f / bBmp.height.coerceAtLeast(1)); postTranslate(centerX - 180f, y) }, Paint(Paint.FILTER_BITMAP_FLAG)); y += 82f; canvas.drawText(barcodeDigits, centerX, y, subCenter) }
+        generateBarcodeBitmap(barcodeDigits, 440, 84)?.let { bBmp -> y += 12f; canvas.drawBitmap(bBmp, Matrix().apply { postScale(360f / bBmp.width.coerceAtLeast(1), 68f / bBmp.height.coerceAtLeast(1)); postTranslate(centerX - 180f, y) }, Paint(Paint.FILTER_BITMAP_FLAG)); y += 82f; canvas.drawText(barcodeDigits, centerX, y, subCenter); y += 22f }
+        drawWrappedText(canvas, db.setting("receipt_footer", "Estimado clientes agradecemos sus visitas, te esperamos ¡feliz Navidad y próspero año nuevo!"), marginX, y, tableRight - marginX, subCenter)
         pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
     }
 
     private fun sendReceiptToGmail(file: File, email: String, r: Receipt) {
-        try {
-            if (!file.exists()) { msg("No se encontró el PDF de la factura"); return }
-            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
-            val cleanEmail = email.trim()
-            val sendIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; if (cleanEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
-            try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(sendIntent, "Enviar comprobante")) }
-            catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(cleanEmail)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
-        } catch (e: Exception) { msg("Error al enviar correo: ${e.message ?: "no disponible"}") }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.").replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", money(r.total)).replace("{saldo}", money(r.pendingBalance))
+        val baseIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - ${db.setting("business_name", "JMA Montezuma")}"); putExtra(Intent.EXTRA_TEXT, tpl); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val gmailIntent = Intent(baseIntent).apply { setPackage("com.google.android.gm") }
+        try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(baseIntent, "Enviar comprobante")) }
+        catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(email)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number}"); putExtra(Intent.EXTRA_TEXT, tpl) }, "Enviar comprobante")) }
     }
 
-    private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; if (scannerMode != "CAMERA") { msg("Escáner Bluetooth activo"); return }; if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode); return }; openVerticalScannerDialog() }
+    private fun startBarcodeScan(purpose: String) { scanPurpose = purpose; if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.CAMERA), reqCameraCode) else openCameraBarcodeDialog() }
+    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_MUSIC, 100).startTone(ToneGenerator.TONE_PROP_BEEP, 160) } catch (_: Exception) { } }
 
-    private fun openVerticalScannerDialog() {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        val dialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar); val root = FrameLayout(this).apply { setBackgroundColor(Color.argb(145, 0, 0, 0)) }
-        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 22f); setPadding(dp(18f), dp(18f), dp(18f), dp(18f)); layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { leftMargin = dp(16f); rightMargin = dp(16f) } }
-        var camera: android.hardware.Camera? = null; var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK; var isFrontCamera = false; var torchOn = false; var previewW = 1; var previewH = 1; var frameW = 1; var frameH = 1
-        val isDecoding = AtomicBoolean(false); val dialogOpen = AtomicBoolean(true); var scanCount = 0; var lastAcceptedAtMs = 0L
-        val statusTv = TextView(this).apply { text = "Apunta al código de barras"; textSize = 13f; setTextColor(Color.rgb(22, 101, 52)) }
-        val previewFrame = FrameLayout(this).apply { setBackgroundColor(Color.rgb(24, 27, 32)); clipChildren = true; layoutParams = LinearLayout.LayoutParams(-1, dp(290f)).apply { topMargin = dp(12f); bottomMargin = dp(10f) } }
-        val surfaceView = SurfaceView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) }; previewFrame.addView(surfaceView)
-        val controlsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) } }
-        val btnTorch = Button(this).apply { text = "Linterna: OFF"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(8f) } }
-        val btnRotate = Button(this).apply { text = "Rotar cámara"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f); layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f) }
-        controlsRow.addView(btnTorch); controlsRow.addView(btnRotate)
-        val btnCloseScan = Button(this).apply { text = "Cerrar escáner"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 12f) }
-        card.addView(statusTv); card.addView(previewFrame); card.addView(controlsRow); card.addView(btnCloseScan); root.addView(card); dialog.setContentView(root)
-        fun applyAspectTransform() { if (frameW <= 0 || frameH <= 0 || previewW <= 0 || previewH <= 0) return; val camRatio = previewH.toFloat() / previewW.toFloat(); val viewRatio = frameW.toFloat() / frameH.toFloat(); var scaleX = 1f; var scaleY = 1f; if (camRatio > viewRatio) scaleX = camRatio / viewRatio else scaleY = viewRatio / camRatio; surfaceView.pivotX = frameW / 2f; surfaceView.pivotY = frameH / 2f; surfaceView.scaleX = scaleX; surfaceView.scaleY = scaleY }
-        fun releaseCamera() { dialogOpen.set(false); torchOn = false; btnTorch.text = "Linterna: OFF"; try { camera?.setPreviewCallbackWithBuffer(null); camera?.stopPreview(); camera?.release(); camera = null } catch (_: Exception) { } }
-        fun rotateYuv90CW(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (x in 0 until w) for (y in 0 until h) this[x * h + (h - 1 - y)] = src[y * w + x] }
-        fun mirrorYuvHorizontal(src: ByteArray, w: Int, h: Int): ByteArray = ByteArray(w * h).apply { for (y in 0 until h) { val base = y * w; for (x in 0 until w) this[base + (w - 1 - x)] = src[base + x] } }
-        fun tryDecodeLuminance(lum: ByteArray, w: Int, h: Int): String? {
-            val fullSource = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
-            val roiW = (w * 0.8f).toInt().coerceAtLeast(1); val roiH = (h * 0.55f).toInt().coerceAtLeast(1)
-            val roiX = ((w - roiW) / 2).coerceAtLeast(0); val roiY = ((h - roiH) / 2).coerceAtLeast(0)
-            val roiSource = PlanarYUVLuminanceSource(lum, w, h, roiX, roiY, roiW, roiH, false)
-            for (src in listOf(roiSource, fullSource)) {
-                for (bin in listOf(HybridBinarizer(src), GlobalHistogramBinarizer(src))) {
-                    synchronized(barcodeReader) {
-                        try { val txt = barcodeReader.decodeWithState(BinaryBitmap(bin))?.text?.trim(); if (!txt.isNullOrBlank()) return txt }
-                        catch (_: Exception) { } finally { barcodeReader.reset() }
-                    }
-                }
-            }
-            return null
-        }
-        fun choosePreviewSize(sizes: List<android.hardware.Camera.Size>, targetW: Int, targetH: Int, front: Boolean): android.hardware.Camera.Size {
-            val targetRatio = if (targetH > 0) targetH.toFloat() / targetW.toFloat() else 4f / 3f
-            val preferredW = if (front) 800 else 1280
-            return sizes.minByOrNull { sz -> kotlin.math.abs(sz.width.toFloat() / sz.height.toFloat() - targetRatio) * 1000f + kotlin.math.abs(sz.width - preferredW) * 0.01f } ?: sizes.first()
-        }
-        fun startCameraPreview(holder: SurfaceHolder) {
-            releaseCamera(); dialogOpen.set(true); isDecoding.set(false)
+    @Suppress("DEPRECATION")
+    private fun openCameraBarcodeDialog() {
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen); val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }; val surfaceView = SurfaceView(this); root.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
+        val previewFrame = FrameLayout(this); root.addView(previewFrame, FrameLayout.LayoutParams(-1, -1))
+        val aimBox = View(this).apply { background = roundBg(Color.TRANSPARENT, 12f, Color.rgb(34, 197, 94)); layoutParams = FrameLayout.LayoutParams(dp(280f), dp(140f), Gravity.CENTER) }; root.addView(aimBox)
+        val statusTv = TextView(this).apply { text = "Apunte el código de barras"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; background = roundBg(Color.argb(170, 0, 0, 0), 10f); setPadding(dp(14f), dp(10f), dp(14f), dp(10f)); layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(46f) } }; root.addView(statusTv)
+        val btnTorch = Button(this).apply { text = "Linterna"; isAllCaps = false }; val btnRotate = Button(this).apply { text = "Girar"; isAllCaps = false }; val btnCloseScan = Button(this).apply { text = "Cerrar"; isAllCaps = false }
+        val bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; addView(btnTorch); addView(btnRotate); addView(btnCloseScan); layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32f) } }; root.addView(bottomBar)
+        var camera: android.hardware.Camera? = null; var active = true; var handling = false; var torchOn = false; var isFrontCamera = false; var displayRotationDeg = 90; var previewWidth = 1; var previewHeight = 1
+        fun computeDisplayRotation(): Int { val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation ?: 0 else @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation; val deg = when (rot) { android.view.Surface.ROTATION_90 -> 90; android.view.Surface.ROTATION_180 -> 180; android.view.Surface.ROTATION_270 -> 270; else -> 0 }; return (90 - deg + 360) % 360 }
+        fun applyCameraMatrix() { val vw = previewFrame.width.toFloat(); val vh = previewFrame.height.toFloat(); if (vw <= 0f || vh <= 0f || previewWidth <= 0 || previewHeight <= 0) return; val rotated = displayRotationDeg == 90 || displayRotationDeg == 270; val srcW = if (rotated) previewHeight.toFloat() else previewWidth.toFloat(); val srcH = if (rotated) previewWidth.toFloat() else previewHeight.toFloat(); val scale = maxOf(vw / srcW, vh / srcH); val scaledW = srcW * scale; val scaledH = srcH * scale; val matrix = Matrix().apply { postScale(scaledW / vw, scaledH / vh, vw / 2f, vh / 2f); if (isFrontCamera) postScale(-1f, 1f, vw / 2f, vh / 2f) }; surfaceView.setTransform(matrix) }
+        fun stopCamera() { active = false; try { camera?.setPreviewCallback(null) } catch (_: Exception) { }; try { camera?.stopPreview() } catch (_: Exception) { }; try { camera?.release() } catch (_: Exception) { }; camera = null }
+        fun startCamera() {
+            stopCamera(); active = true; handling = false
             try {
-                val info = android.hardware.Camera.CameraInfo(); android.hardware.Camera.getCameraInfo(cameraId, info); val c = android.hardware.Camera.open(cameraId)
-                isFrontCamera = info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
-                c.setDisplayOrientation(if (isFrontCamera) (360 - (info.orientation % 360)) % 360 else (info.orientation + 360) % 360)
-                val params = c.parameters; val chosen = choosePreviewSize(params.supportedPreviewSizes, frameW.coerceAtLeast(1), frameH.coerceAtLeast(1), isFrontCamera)
-                params.setPreviewSize(chosen.width, chosen.height); params.previewFormat = ImageFormat.NV21
-                val focusModes = params.supportedFocusModes.orEmpty()
-                when {
-                    focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                    focusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
-                }
-                c.parameters = params; previewW = chosen.width; previewH = chosen.height; applyAspectTransform()
-                val supportsTorch = params.supportedFlashModes?.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH) == true; btnTorch.isEnabled = supportsTorch; btnTorch.alpha = if (supportsTorch) 1f else 0.45f
-                runOnUiThread { statusTv.text = if (isFrontCamera) "Cámara frontal: aleja 20–35 cm con buena luz" else "Apunta al código de barras" }
-                c.setPreviewDisplay(holder)
-                c.setPreviewCallbackWithBuffer { data, cam ->
-                    if (!dialogOpen.get() || data == null || !isDecoding.compareAndSet(false, true)) return@setPreviewCallbackWithBuffer
-                    val size = cam.parameters.previewSize
+                val count = android.hardware.Camera.getNumberOfCameras(); var camId = -1
+                for (i in 0 until count) { val info = android.hardware.Camera.CameraInfo(); android.hardware.Camera.getCameraInfo(i, info); if (!isFrontCamera && info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) { camId = i; break } if (isFrontCamera && info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) { camId = i; break } }
+                if (camId == -1 && count > 0) camId = 0; if (camId == -1) { statusTv.text = "Cámara no disponible"; return }
+                val cam = android.hardware.Camera.open(camId); camera = cam; displayRotationDeg = computeDisplayRotation(); cam.setDisplayOrientation(displayRotationDeg)
+                val params = cam.parameters; val best = params.supportedPreviewSizes?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }
+                if (best != null) { params.setPreviewSize(best.width, best.height); previewWidth = best.width; previewHeight = best.height }
+                if (params.supportedFocusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                cam.parameters = params; applyCameraMatrix(); cam.setPreviewDisplay(surfaceView.holder); cam.startPreview()
+                cam.setPreviewCallback { data, c ->
+                    if (!active || handling || data == null) return@setPreviewCallback
+                    val size = c.parameters.previewSize ?: return@setPreviewCallback; val w = size.width; val h = size.height; val frame = data.copyOf(data.size)
                     scanExecutor.execute {
-                        try {
-                            val w = size.width; val h = size.height
-                            val text = tryDecodeLuminance(data, w, h)
-                                ?: tryDecodeLuminance(rotateYuv90CW(data, w, h), h, w)
-                                ?: if (isFrontCamera) { val mir = mirrorYuvHorizontal(data, w, h); tryDecodeLuminance(mir, w, h) ?: tryDecodeLuminance(rotateYuv90CW(mir, w, h), h, w) } else null
-                            val now = System.currentTimeMillis()
-                            if (!text.isNullOrBlank() && now - lastAcceptedAtMs >= 500L) {
-                                lastAcceptedAtMs = now
-                                runOnUiThread { if (!dialogOpen.get()) return@runOnUiThread; val closeAfter = scanPurpose == "PRODUCT_FORM" || scanPurpose == "RETURN_RECEIPT"; if (handleScannedCodeContinuous(text)) { if (closeAfter) { releaseCamera(); dialog.dismiss(); return@runOnUiThread }; scanCount += 1; statusTv.text = "Leídos: $scanCount · Último: $text" } }
-                            }
-                        } finally { isDecoding.set(false); try { cam.addCallbackBuffer(data) } catch (_: Exception) { } }
+                        if (!active || handling) return@execute
+                        val source = PlanarYUVLuminanceSource(frame, w, h, 0, 0, w, h, false)
+                        val result = try { barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source))) } catch (_: Exception) { try { barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source))) } catch (_: Exception) { null } } finally { barcodeReader.reset() }
+                        val code = result?.text?.trim().orEmpty()
+                        if (code.isNotEmpty()) { handling = true; active = false; runOnUiThread { playScanBeep(); stopCamera(); dialog.dismiss(); consumeExternalScanCode(code) } }
                     }
                 }
-                val bytes = (chosen.width * chosen.height * ImageFormat.getBitsPerPixel(ImageFormat.NV21)) / 8 + 4096
-                c.addCallbackBuffer(ByteArray(bytes)); c.addCallbackBuffer(ByteArray(bytes)); c.startPreview(); camera = c
-            } catch (_: Exception) { msg("No se pudo iniciar la cámara") }
+            } catch (_: Exception) { statusTv.text = "No se pudo abrir la cámara" }
         }
-        btnTorch.setOnClickListener { val c = camera ?: return@setOnClickListener; try { val p = c.parameters; val modes = p.supportedFlashModes ?: return@setOnClickListener; if (!torchOn && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) { p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_TORCH; c.parameters = p; torchOn = true; btnTorch.text = "Linterna: ON" } else { p.flashMode = android.hardware.Camera.Parameters.FLASH_MODE_OFF; c.parameters = p; torchOn = false; btnTorch.text = "Linterna: OFF" } } catch (_: Exception) { msg("Linterna no disponible") } }
-        btnRotate.setOnClickListener { if (android.hardware.Camera.getNumberOfCameras() < 2) { msg("Solo hay una cámara disponible"); return@setOnClickListener }; cameraId = if (cameraId == android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK; startCameraPreview(surfaceView.holder) }
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback { override fun surfaceCreated(holder: SurfaceHolder) { startCameraPreview(holder) }; override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { frameW = width; frameH = height; applyAspectTransform() }; override fun surfaceDestroyed(holder: SurfaceHolder) { releaseCamera() } })
-        btnCloseScan.setOnClickListener { releaseCamera(); scanPurpose = ""; renderApp(); dialog.dismiss() }; dialog.setOnDismissListener { releaseCamera() }; dialog.show()
+        btnTorch.setOnClickListener { if (isFrontCamera) return@setOnClickListener; try { val cam = camera ?: return@setOnClickListener; val p = cam.parameters; torchOn = !torchOn; p.flashMode = if (torchOn) android.hardware.Camera.Parameters.FLASH_MODE_TORCH else android.hardware.Camera.Parameters.FLASH_MODE_OFF; cam.parameters = p } catch (_: Exception) { } }
+        btnRotate.setOnClickListener { isFrontCamera = !isFrontCamera; torchOn = false; startCamera() }
+        btnCloseScan.setOnClickListener { stopCamera(); dialog.dismiss() }
+        previewFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyCameraMatrix() }
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback { override fun surfaceCreated(holder: SurfaceHolder) { startCamera() }; override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { applyCameraMatrix() }; override fun surfaceDestroyed(holder: SurfaceHolder) { stopCamera() } })
+        dialog.setOnDismissListener { stopCamera() }; dialog.setContentView(root); dialog.show()
     }
 
-    private fun handleScannedCodeContinuous(code: String): Boolean { val clean = code.trim(); if (clean.isEmpty()) return false; return when (scanPurpose) { "PRODUCT_FORM" -> { playScanBeep(); productBarcodeField?.setText(clean); scanPurpose = ""; true }; "PRODUCT" -> { playScanBeep(); productBarcodeField?.setText(clean); msg("Código: $clean"); true }; "RETURN_RECEIPT" -> { playScanBeep(); onReturnBarcodeScanned?.invoke(clean); scanPurpose = ""; true }; "SALE" -> { val foundId = db.findProduct(clean); if (foundId != null) { playScanBeep(); addToCart(foundId); true } else { msg("No encontrado: $clean"); false } }; else -> false } }
-    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85).startTone(ToneGenerator.TONE_PROP_BEEP, 140) } catch (_: Exception) { } }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) { super.onRequestPermissionsResult(requestCode, permissions, grantResults); if (requestCode == reqCameraCode && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) openCameraBarcodeDialog() }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) { super.onRequestPermissionsResult(requestCode, permissions, grantResults); if (requestCode == reqCameraCode) { if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) openVerticalScannerDialog() else msg("Permiso de cámara denegado") } }
-
+    @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == reqAppIconCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }; pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return }
-        if (requestCode == reqReceiptLogoCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }; try { val localLogo = File(filesDir, "receipt_logo.png"); contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(localLogo).use { output -> input.copyTo(output) } }; db.setSetting("receipt_logo_path", localLogo.absolutePath); db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo guardado") } catch (_: Exception) { msg("No se pudo copiar el logotipo") }; renderApp(); return }
-        if (requestCode == reqRestoreJsonCode && resultCode == RESULT_OK && data?.data != null) { val uri = data.data!!; try { val content = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty(); if (content.isBlank()) { msg("El archivo de respaldo está vacío"); return }; msg("Respaldo leído (${content.length} caracteres)") } catch (_: Exception) { msg("No se pudo leer el respaldo JSON") }; return }
         super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        if (requestCode == reqAppIconCode) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+            pendingAppIconSourceUri = uri; showAppIconEditorDialog(uri); return
+        }
+        if (requestCode == reqReceiptLogoCode) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+            try {
+                val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                if (bmp != null) {
+                    val outFile = File(filesDir, "receipt_logo.png")
+                    FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    db.setSetting("receipt_logo_path", outFile.absolutePath)
+                }
+            } catch (_: Exception) { }
+            db.setSetting("receipt_logo_uri", uri.toString()); msg("Logotipo guardado"); renderApp(); return
+        }
+        if (requestCode == reqRestoreJsonCode) {
+            try {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return
+                val summary = restoreBackupJson(raw)
+                msg(summary); renderApp()
+            } catch (e: Exception) {
+                msg("No se pudo restaurar el respaldo: ${e.message ?: "JSON inválido"}")
+            }
+        }
     }
 }
