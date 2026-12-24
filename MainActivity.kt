@@ -3081,19 +3081,22 @@ class MainActivity : Activity() {
         var torchOn = false
         val handled = AtomicBoolean(false)
         val decoding = AtomicBoolean(false)
-        val localReader = MultiFormatReader().apply {
+                val localReader = MultiFormatReader().apply {
             setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(
-                        BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A,
-                        BarcodeFormat.UPC_E, BarcodeFormat.CODE_128, BarcodeFormat.CODE_39,
-                        BarcodeFormat.ITF, BarcodeFormat.QR_CODE
-                    ),
-                    DecodeHintType.TRY_HARDER to true,
-                    DecodeHintType.ALSO_INVERTED to true
-                )
+                EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                    put(
+                        DecodeHintType.POSSIBLE_FORMATS,
+                        listOf(
+                            BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A,
+                            BarcodeFormat.UPC_E, BarcodeFormat.CODE_128, BarcodeFormat.CODE_39,
+                            BarcodeFormat.ITF, BarcodeFormat.QR_CODE
+                        )
+                    )
+                    put(DecodeHintType.TRY_HARDER, true)
+                }
             )
         }
+
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
