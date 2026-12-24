@@ -977,9 +977,6 @@ class MainActivity : Activity() {
     private var receiptLogoPreviewInSettings: ImageView? = null
     private val syncExecutor = Executors.newSingleThreadExecutor(); private val isSyncing = AtomicBoolean(false)
     private val scanExecutor = Executors.newSingleThreadExecutor(); private val hidBuffer = StringBuilder()
-    private val barcodeReader = MultiFormatReader().apply {
-        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E, BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.ITF), DecodeHintType.TRY_HARDER to true))
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         requestWindowFeature(Window.FEATURE_NO_TITLE); actionBar?.hide(); super.onCreate(savedInstanceState)
@@ -2465,9 +2462,9 @@ class MainActivity : Activity() {
                 detailCard.addView(buildInvoiceDocumentView(receipt))
                 val pdfFile = try { makePdf(receipt) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); null }
                 val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) } }
-                row1.addView(Button(this).apply { text = "1. Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { printThermal58mm(receipt) } })
+                row1.addView(Button(this).apply { text = "1. Imprimir"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { printThermal58mm(receipt) } })
                 row1.addView(Button(this).apply {
-                    text = "2. Correo"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 10f, redPure); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                    text = "2. Correo"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redPure, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                     setOnClickListener {
                         val targetPdf = pdfFile ?: try { makePdf(receipt) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); return@setOnClickListener }
                         if (receipt.email.isNotBlank()) sendReceiptToGmail(targetPdf, receipt.email, receipt) else {
@@ -2699,8 +2696,7 @@ class MainActivity : Activity() {
         val savedDays = (existing?.getOrNull(15) ?: "").split(",").map { it.trim().uppercase(Locale.US) }.toSet()
         val daysTitle = TextView(this).apply { text = "Días de descuento (opcional, vacío = todos)"; textSize = 12f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(2f)) }
         val daysRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
+        val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val dayChecks = mutableMapOf<String, CheckBox>()
         WEEKDAY_CODES.forEachIndexed { idx, code -> val cb = CheckBox(this).apply { text = WEEKDAY_LABELS[idx]; isChecked = code in savedDays }; dayChecks[code] = cb; if (idx < 4) daysRow1.addView(cb) else daysRow2.addView(cb) }
         val existingBuy = existing?.get(8)?.toIntOrNull() ?: 0; val existingPay = existing?.get(9)?.toIntOrNull() ?: 0; val hasPromo = existingBuy > 1 && existingPay in 1 until existingBuy
@@ -2713,30 +2709,39 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
         val secDiscInp = EditText(this).apply { hint = "9. Lleva 1 y 2do descuento (1-50%)"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; setText(existing?.getOrNull(13)?.takeIf { it != "0" } ?: "") }
         val secScopeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scopes) }; secScopeSpinner.setSelection(scopes.indexOf(existing?.getOrNull(14) ?: "AFILIADO").coerceAtLeast(0))
         val sendBtOnSave = CheckBox(this).apply { text = "Enviar por Bluetooth al guardar"; isChecked = false }
-        listOf<View>(name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner, minDiscCheck, minDiscBox, daysTitle, daysRow1, daysRow2, promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner, sendBtOnSave).forEach { box.addView(it) }
-        val dlg = AlertDialog.Builder(this).setTitle(if (existing == null) "Agregar producto" else "Editar producto").setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Guardar") { _, _ ->
-            try {
-                val cat = categories[catSpinner.selectedItemPosition]; val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
-                val sVal = stock.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val taxVal = taxOptions[taxSpinner.selectedItemPosition].toDouble()
-                val discVal = disc.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val dScope = scopes[discScopeSpinner.selectedItemPosition]
-                val minAmtVal = if (minDiscCheck.isChecked) (minDiscAmountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
-                val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]; val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
-                val pb = if (promoCheck.isChecked) promoBuyInp.text.toString().trim().toIntOrNull() ?: 0 else 0; val pp = if (promoCheck.isChecked) promoPayInp.text.toString().trim().toIntOrNull() ?: 0 else 0
-                val pScope = scopes[promoScopeSpinner.selectedItemPosition]; val secVal = secDiscInp.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val secScope = scopes[secScopeSpinner.selectedItemPosition]
-                val pVal = price.text.toString().replace(',', '.').toDouble(); val bVal = barcode.text.toString().trim()
-                if (existing == null) db.addProduct(name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
-                else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
-                if (sendBtOnSave.isChecked) {
-                    val payloadRow = arrayOf(
-                        existing?.get(0) ?: "0", name.text.toString().trim(), pVal.toString(), sVal.toString(),
-                        bVal, taxVal.toString(), discVal.toString(), wVal.toString(), pb.toString(), pp.toString(),
-                        cat, dScope, pScope, secVal.toString(), secScope, selectedDays, minAmtVal.toString(), minScopeVal
-                    )
-                    sendProductOverBluetooth(payloadRow, "SET")
-                }
-                msg("Guardado"); renderApp()
-            } catch (e: Exception) { msg(e.message ?: "Revise los datos del producto") }
-        }.create()
+        listOf<View>(
+            name, catSpinner, price, stock, weight, barcodeRow, taxSpinner, disc, discScopeSpinner,
+            minDiscCheck, minDiscBox, daysTitle, daysRow1, daysRow2,
+            promoCheck, promoFieldsRow, promoScopeSpinner, secDiscInp, secScopeSpinner, sendBtOnSave
+        ).forEach { box.addView(it) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Agregar producto" else "Editar producto")
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar") { _, _ ->
+                try {
+                    val cat = categories[catSpinner.selectedItemPosition]; val wVal = weight.text.toString().replace(Regex("[^0-9.]"), "").ifBlank { "0" }.toDouble()
+                    val sVal = stock.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val taxVal = taxOptions[taxSpinner.selectedItemPosition].toDouble()
+                    val discVal = disc.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val dScope = scopes[discScopeSpinner.selectedItemPosition]
+                    val minAmtVal = if (minDiscCheck.isChecked) (minDiscAmountInp.text.toString().replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
+                    val minScopeVal = scopes[minDiscScopeSpinner.selectedItemPosition]; val selectedDays = WEEKDAY_CODES.filter { dayChecks[it]?.isChecked == true }.joinToString(",")
+                    val pb = if (promoCheck.isChecked) promoBuyInp.text.toString().trim().toIntOrNull() ?: 0 else 0; val pp = if (promoCheck.isChecked) promoPayInp.text.toString().trim().toIntOrNull() ?: 0 else 0
+                    val pScope = scopes[promoScopeSpinner.selectedItemPosition]; val secVal = secDiscInp.text.toString().replace(',', '.').ifBlank { "0" }.toDouble(); val secScope = scopes[secScopeSpinner.selectedItemPosition]
+                    val pVal = price.text.toString().replace(',', '.').toDouble(); val bVal = barcode.text.toString().trim()
+                    if (existing == null) db.addProduct(name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                    else db.updateProduct(existing[0].toLong(), name.text.toString(), cat, pVal, sVal, wVal, bVal, taxVal, discVal, dScope, selectedDays, minAmtVal, minScopeVal, pb, pp, pScope, secVal, secScope)
+                    if (sendBtOnSave.isChecked) {
+                        val payloadRow = arrayOf(
+                            existing?.get(0) ?: "0", name.text.toString().trim(), pVal.toString(), sVal.toString(),
+                            bVal, taxVal.toString(), discVal.toString(), wVal.toString(), pb.toString(), pp.toString(),
+                            cat, dScope, pScope, secVal.toString(), secScope, selectedDays, minAmtVal.toString(), minScopeVal
+                        )
+                        sendProductOverBluetooth(payloadRow, "SET")
+                    }
+                    msg("Guardado"); renderApp()
+                } catch (e: Exception) { msg(e.message ?: "Revise los datos del producto") }
+            }
+            .create()
         dlg.setOnDismissListener { productBarcodeField = null }; dlg.show()
     }
 
@@ -2799,74 +2804,55 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
         val sizes = arrayOf("PEQUEÑO", "MEDIANO", "GRANDE"); val sizeSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, sizes); setSelection(sizes.indexOf(db.setting("receipt_logo_size", "MEDIANO")).coerceAtLeast(0)) }
         recCard.addView(rAux); recCard.addView(rWeb); recCard.addView(rFooter); recCard.addView(rPrinter); recCard.addView(sizeSpinner)
 
-        recCard.addView(TextView(this).apply { text = "Campos visibles en la factura"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(10f), 0, dp(4f)) })
-        fun invCheck(label: String, key: String) = CheckBox(this).apply { text = label; isChecked = invoiceFieldEnabled(key); setTextColor(ink) }
-        val cbBizName = invCheck("Nombre del negocio", "inv_show_biz_name")
-        val cbBizEmail = invCheck("Correo del negocio", "inv_show_biz_email")
-        val cbBizPhone = invCheck("Número de teléfono del negocio", "inv_show_biz_phone")
-        val cbCashier = invCheck("Nombre del cajero", "inv_show_cashier")
-        val cbCustName = invCheck("Nombre del cliente", "inv_show_cust_name")
-        val cbCustId = invCheck("Cédula del cliente", "inv_show_cust_id")
-        val cbCustEmail = invCheck("Correo del cliente", "inv_show_cust_email")
-        val cbCustSavings = invCheck("Total ahorrado del cliente", "inv_show_cust_savings")
-        listOf(cbBizName, cbBizEmail, cbBizPhone, cbCashier, cbCustName, cbCustId, cbCustEmail, cbCustSavings).forEach { recCard.addView(it) }
+        recCard.addView(TextView(this).apply { text = "Campos visibles en la factura"; textSize = 14f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(8f), 0, dp(4f)) })
+        fun fieldCheck(label: String, key: String) = CheckBox(this).apply { text = label; isChecked = invoiceFieldEnabled(key); tag = key; setTextColor(ink) }
+        val fieldChecks = listOf(
+            fieldCheck("Nombre del negocio", "inv_show_biz_name"),
+            fieldCheck("Correo del negocio", "inv_show_biz_email"),
+            fieldCheck("Teléfono del negocio", "inv_show_biz_phone"),
+            fieldCheck("Nombre del cajero / vendedor", "inv_show_cashier"),
+            fieldCheck("Nombre del cliente", "inv_show_cust_name"),
+            fieldCheck("Cédula del cliente", "inv_show_cust_id"),
+            fieldCheck("Correo del cliente", "inv_show_cust_email"),
+            fieldCheck("Total ahorrado", "inv_show_cust_savings")
+        )
+        fieldChecks.forEach { recCard.addView(it) }
 
-        val previewIv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(-1, dp(90f)).apply { topMargin = dp(8f) }; uploadedReceiptLogoBitmap()?.let { setImageBitmap(it) } }
-        receiptLogoPreviewInSettings = previewIv
-        recCard.addView(previewIv)
-        val logoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
-        logoRow.addView(Button(this).apply { text = "Subir logo"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }; setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }, reqReceiptLogoCode) } })
-        logoRow.addView(Button(this).apply { text = "Buscar BT"; isAllCaps = false; layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { showBluetoothPrinterSearchDialog() } })
-        recCard.addView(logoRow)
-        recCard.addView(Button(this).apply {
-            text = "Guardar formato de factura"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }
-            setOnClickListener {
-                adminCredentialsGate("Guardar formato (Admin)") {
-                    db.setSetting("receipt_aux_text", rAux.text.toString())
-                    db.setSetting("receipt_website", rWeb.text.toString())
-                    db.setSetting("receipt_footer", rFooter.text.toString())
-                    db.setSetting("bt_printer_address", rPrinter.text.toString().trim())
-                    db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition])
-                    db.setSetting("inv_show_biz_name", if (cbBizName.isChecked) "1" else "0")
-                    db.setSetting("inv_show_biz_email", if (cbBizEmail.isChecked) "1" else "0")
-                    db.setSetting("inv_show_biz_phone", if (cbBizPhone.isChecked) "1" else "0")
-                    db.setSetting("inv_show_cashier", if (cbCashier.isChecked) "1" else "0")
-                    db.setSetting("inv_show_cust_name", if (cbCustName.isChecked) "1" else "0")
-                    db.setSetting("inv_show_cust_id", if (cbCustId.isChecked) "1" else "0")
-                    db.setSetting("inv_show_cust_email", if (cbCustEmail.isChecked) "1" else "0")
-                    db.setSetting("inv_show_cust_savings", if (cbCustSavings.isChecked) "1" else "0")
-                    msg("Formato de factura guardado")
-                    renderApp()
-                }
-            }
-        })
+        val logoPreview = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(dp(160f), dp(80f)).apply { topMargin = dp(8f); bottomMargin = dp(6f) }; receiptBitmap()?.let { setImageBitmap(it) } }
+        receiptLogoPreviewInSettings = logoPreview; recCard.addView(logoPreview)
+        recCard.addView(Button(this).apply { text = "Subir logotipo de factura (recorte automático)"; isAllCaps = false; setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }, reqReceiptLogoCode) } })
+        recCard.addView(Button(this).apply { text = "Buscar impresora Bluetooth 58mm"; isAllCaps = false; setOnClickListener { showBluetoothPrinterSearchDialog() } })
+        recCard.addView(Button(this).apply { text = "Guardar formato de factura"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }; setOnClickListener { adminCredentialsGate("Guardar formato (Admin)") { db.setSetting("receipt_aux_text", rAux.text.toString()); db.setSetting("receipt_website", rWeb.text.toString()); db.setSetting("receipt_footer", rFooter.text.toString()); db.setSetting("bt_printer_address", rPrinter.text.toString().trim()); db.setSetting("receipt_logo_size", sizes[sizeSpinner.selectedItemPosition]); fieldChecks.forEach { cb -> db.setSetting(cb.tag as String, if (cb.isChecked) "1" else "0") }; msg("Formato guardado"); renderApp() } } })
         body.addView(recCard)
 
         val backupCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         backupCard.addView(TextView(this).apply { text = "Respaldo y restauración (JSON)"; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val backupRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) } }
         backupRow.addView(Button(this).apply {
-            text = "Exportar JSON"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(ink, 10f); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
+            text = "Exportar JSON"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6f) }
             setOnClickListener {
                 adminCredentialsGate("Exportar respaldo (Admin)") {
                     try {
                         val dir = File(filesDir, "backups").apply { mkdirs() }
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                        val outFile = File(dir, "jma_pos_backup_$stamp.json")
+                        val outFile = File(dir, "jma_backup_$stamp.json")
                         outFile.writeText(buildBackupJson(), Charsets.UTF_8)
                         val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", outFile)
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        val share = Intent(Intent.ACTION_SEND).apply {
                             type = "application/json"
                             putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "Respaldo JMA Montezuma $stamp")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(Intent.createChooser(shareIntent, "Guardar o compartir respaldo JSON"))
-                    } catch (e: Exception) { msg("Error al exportar: ${e.message ?: "fallo"}") }
+                        startActivity(Intent.createChooser(share, "Guardar / compartir respaldo JSON"))
+                    } catch (e: Exception) { msg("Error exportando: ${e.message ?: "no disponible"}") }
                 }
             }
         })
         backupRow.addView(Button(this).apply {
-            text = "Restaurar JSON"; isAllCaps = false; setTextColor(redPure); background = roundBg(Color.WHITE, 10f, redPure); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            text = "Restaurar JSON"; isAllCaps = false; setTextColor(ink); background = roundBg(bgGray, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setOnClickListener {
                 adminCredentialsGate("Restaurar respaldo (Admin)") {
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -2877,24 +2863,13 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
                 }
             }
         })
-        backupCard.addView(backupRow)
-        body.addView(backupCard)
+        backupCard.addView(backupRow); body.addView(backupCard)
 
         val closeCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = roundBg(Color.WHITE, 14f); setPadding(dp(14f), dp(14f), dp(14f), dp(14f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) } }
         closeCard.addView(TextView(this).apply { text = "Cierre de caja"; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
-        closeCard.addView(TextView(this).apply { text = "Efectivo esperado: ${money(db.cashExpected())}"; setTextColor(muted); setPadding(0, dp(4f), 0, dp(8f)) })
-        val counted = EditText(this).apply { hint = "Efectivo contado"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)) }
-        val note = EditText(this).apply { hint = "Observación"; background = roundBg(bgGray, 10f); setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) } }
+        val counted = EditText(this).apply { hint = "Efectivo contado"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL }; val note = EditText(this).apply { hint = "Observación" }; val out = TextView(this).apply { setTextColor(ink) }
         closeCard.addView(counted); closeCard.addView(note)
-        closeCard.addView(Button(this).apply { text = "Registrar cierre de caja"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) }; setOnClickListener { adminCredentialsGate("Registrar cierre (Admin)") { try { msg(db.saveCashClosing(sellerDisplay(), counted.text.toString().replace(',', '.').toDouble(), note.text.toString())); renderApp() } catch (_: Exception) { msg("Ingrese efectivo válido") } } } })
-        body.addView(closeCard)
-    }
-
-    private fun addToCart(id: Long) {
-        val line = db.product(id, selectedCustomer != null) ?: return
-        val i = cart.indexOfFirst { it.id == id }
-        if (i >= 0) cart[i] = cart[i].copy(qty = cart[i].qty + 1.0) else cart.add(line)
-        renderApp()
+        closeCard.addView(Button(this).apply { text = "Registrar cierre"; isAllCaps = false; setTextColor(Color.WHITE); background = roundBg(redBright, 10f); setOnClickListener { adminCredentialsGate("Cierre de caja (Admin)") { try { out.text = db.saveCashClosing(sellerDisplay(), counted.text.toString().toDouble(), note.text.toString()); msg("Cierre guardado") } catch (_: Exception) { msg("Monto inválido") } } } }); closeCard.addView(out); body.addView(closeCard)
     }
 
     private fun buildInvoiceDocumentView(r: Receipt): LinearLayout {
@@ -2908,27 +2883,35 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
         val showCustEmail = invoiceFieldEnabled("inv_show_cust_email")
         val showCustSavings = invoiceFieldEnabled("inv_show_cust_savings")
 
-        val hdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        receiptBitmap()?.let { bmp -> val (w, h) = receiptLogoSizePx(); hdr.addView(ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER; layoutParams = LinearLayout.LayoutParams(w / 2, h / 2).apply { rightMargin = dp(10f) } }) }
-        val bizCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-        if (showBizName) bizCol.addView(TextView(this).apply { text = db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
+        val hdr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        receiptBitmap()?.let { bmp ->
+            val (w, h) = receiptLogoSizePx()
+            hdr.addView(ImageView(this).apply {
+                setImageBitmap(bmp)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(w, h).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8f) }
+            })
+        }
+        hdr.addView(TextView(this).apply { text = "FACTURA"; textSize = 16f; gravity = Gravity.CENTER; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
+        hdr.addView(TextView(this).apply { text = "Factura # ${r.number} · Fecha: ${r.date}"; textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(muted); setPadding(0, dp(2f), 0, dp(4f)) })
+        if (showBizName) hdr.addView(TextView(this).apply { text = db.setting("business_name", "JMA Montezuma").ifBlank { "JMA Montezuma" }; textSize = 16f; gravity = Gravity.CENTER; setTextColor(ink); setTypeface(null, Typeface.BOLD) })
         val addr = db.setting("business_address", "").trim()
-        if (addr.isNotBlank()) bizCol.addView(TextView(this).apply { text = addr; textSize = 12f; setTextColor(muted) })
-        if (showBizPhone) { val ph = db.setting("business_phone", "").trim(); if (ph.isNotBlank()) bizCol.addView(TextView(this).apply { text = "Tel: $ph"; textSize = 12f; setTextColor(muted) }) }
-        if (showBizEmail) { val em = db.setting("business_email", "").trim(); if (em.isNotBlank()) bizCol.addView(TextView(this).apply { text = "Correo: $em"; textSize = 12f; setTextColor(muted) }) }
+        if (addr.isNotBlank()) hdr.addView(TextView(this).apply { text = addr; textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(muted) })
+        val contactParts = mutableListOf<String>()
+        if (showBizPhone) { val ph = db.setting("business_phone", "").trim(); if (ph.isNotBlank()) contactParts.add(ph) }
+        if (showBizEmail) { val em = db.setting("business_email", "").trim(); if (em.isNotBlank()) contactParts.add(em) }
+        if (contactParts.isNotEmpty()) hdr.addView(TextView(this).apply { text = contactParts.joinToString(" · "); textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(muted) })
         val aux = db.setting("receipt_aux_text", "").trim()
-        if (aux.isNotBlank()) bizCol.addView(TextView(this).apply { text = aux; textSize = 11.5f; setTextColor(muted) })
-        hdr.addView(bizCol)
+        if (aux.isNotBlank()) hdr.addView(TextView(this).apply { text = aux; textSize = 11f; gravity = Gravity.CENTER; setTextColor(muted); setPadding(0, dp(2f), 0, dp(6f)) })
         doc.addView(hdr)
 
-        doc.addView(TextView(this).apply { text = "FACTURA Nº ${r.number} · Fecha: ${r.date}"; textSize = 12.5f; setTextColor(ink); setTypeface(null, Typeface.BOLD); setPadding(0, dp(10f), 0, dp(4f)) })
         val metaLines = mutableListOf<String>()
-        if (showCashier) metaLines.add("Cajero: ${sellerNameOnly(r.seller)}")
+        if (showCashier) metaLines.add("Vendedor: ${sellerNameOnly(r.seller)}")
         if (showCustName) metaLines.add("Cliente: ${r.customer}")
         if (showCustId && r.cedula.isNotBlank()) metaLines.add("Cédula: ${r.cedula}")
         if (showCustEmail && r.email.isNotBlank()) metaLines.add("Correo: ${r.email}")
         metaLines.add("Método de pago: ${r.method}")
-        if (metaLines.isNotEmpty()) doc.addView(TextView(this).apply { text = metaLines.joinToString("\n"); textSize = 12f; setTextColor(ink); setPadding(0, 0, 0, dp(8f)) })
+        if (metaLines.isNotEmpty()) doc.addView(TextView(this).apply { text = metaLines.joinToString("\n"); textSize = 12f; setTextColor(ink); setPadding(0, dp(4f), 0, dp(8f)) })
 
         val table = TableLayout(this).apply { isStretchAllColumns = false }
         val weights = floatArrayOf(0.8f, 2.2f, 2.2f, 1.3f, 1.4f)
@@ -2979,111 +2962,101 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
     }
 
     private fun showReceiptDialog(r: Receipt) {
-        val scroll = ScrollView(this).apply { setPadding(dp(8f), dp(8f), dp(8f), dp(8f)) }
-        scroll.addView(buildInvoiceDocumentView(r))
         val pdfFile = try { makePdf(r) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); null }
-        val builder = AlertDialog.Builder(this).setTitle("Factura ${r.number}").setView(scroll).setPositiveButton("Cerrar", null)
-        builder.setNeutralButton("Imprimir 58mm") { _, _ -> printThermal58mm(r) }
-        builder.setNegativeButton("Enviar a Gmail") { _, _ ->
-            val targetPdf = pdfFile ?: try { makePdf(r) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); return@setNegativeButton }
-            if (r.email.isNotBlank()) sendReceiptToGmail(targetPdf, r.email, r) else {
-                val mailInp = EditText(this).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
-                AlertDialog.Builder(this).setTitle("Consumidor final · Correo").setView(mailInp).setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, r) else msg("Ingrese un correo válido") }.setNegativeButton("Cancelar", null).show()
+        val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8f), dp(8f), dp(8f), dp(8f)) }
+        val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
+        scroll.addView(buildInvoiceDocumentView(r))
+        outer.addView(scroll)
+
+        val dlg = AlertDialog.Builder(this).setTitle("Factura ${r.number}").setView(outer).create()
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) }
+        }
+        val printBtn = Button(this).apply {
+            text = "Imprimir 58mm"; isAllCaps = false; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            background = roundBg(redBright, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f).apply { rightMargin = dp(6f) }
+            setOnClickListener { printThermal58mm(r) }
+        }
+        val mailBtn = Button(this).apply {
+            text = "Enviar a Gmail"; isAllCaps = false; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            background = roundBg(redPure, 10f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f).apply { rightMargin = dp(6f) }
+            setOnClickListener {
+                val targetPdf = pdfFile ?: try { makePdf(r) } catch (e: Exception) { msg("Error al generar PDF: ${e.message ?: "no disponible"}"); return@setOnClickListener }
+                if (r.email.isNotBlank()) sendReceiptToGmail(targetPdf, r.email, r) else {
+                    val mailInp = EditText(this@MainActivity).apply { hint = "Correo del destinatario"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Consumidor final · Correo").setView(mailInp)
+                        .setPositiveButton("Enviar") { _, _ -> val dest = mailInp.text.toString().trim(); if (dest.contains("@")) sendReceiptToGmail(targetPdf, dest, r) else msg("Ingrese un correo válido") }
+                        .setNegativeButton("Cancelar", null).show()
+                }
             }
         }
-        builder.show()
-    }
-
-    private fun printThermal58mm(r: Receipt) {
-        val mac = db.setting("bt_printer_address", "").trim()
-        if (mac.isEmpty()) { msg("Configure la MAC de la impresora en Ajustes"); return }
-        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: BluetoothAdapter.getDefaultAdapter()
-        if (adapter == null || !adapter.isEnabled) { msg("Active el Bluetooth para imprimir"); return }
-        Thread {
-            try {
-                val device = adapter.getRemoteDevice(mac); val socket = device.createRfcommSocketToServiceRecord(SPP_UUID); socket.connect()
-                val out = socket.outputStream; val biz = db.setting("business_name", "JMA Montezuma"); val lines = mutableListOf<String>()
-                lines.add("================================\n"); lines.add("$biz\n"); lines.add("Recibo: ${r.number}\n"); lines.add("Fecha: ${r.date}\n"); lines.add("Cliente: ${r.customer}\n"); lines.add("--------------------------------\n")
-                r.lines.forEach { l -> lines.add("${l.name} x${l.qty.toInt()}  ${fmtInvoiceMoney(l.total)}\n") }
-                lines.add("--------------------------------\n"); lines.add("TOTAL: ${fmtInvoiceMoney(r.total)}\n"); lines.add("PAGO: ${r.method}\n"); lines.add("RECIBIDO: ${fmtInvoiceMoney(r.received)}\n"); lines.add("CAMBIO: ${fmtInvoiceMoney(r.change)}\n")
-                if (r.pendingBalance > 0) lines.add("SALDO PENDIENTE: ${fmtInvoiceMoney(r.pendingBalance)}\n")
-                lines.add("AHORRADO: ${fmtInvoiceMoney(r.savings)}\n"); lines.add("CODIGO: ${numericInvoiceBarcode(r.number, r.date)}\n"); lines.add("${db.setting("receipt_footer", "Gracias por su compra")}\n\n\n")
-                out.write(byteArrayOf(0x1B, 0x40)); out.write(lines.joinToString("").toByteArray(Charsets.ISO_8859_1)); out.write(byteArrayOf(0x1D, 0x56, 0x41, 0x10)); out.flush(); socket.close()
-                runOnUiThread { msg("Impreso en 58mm") }
-            } catch (e: Exception) { runOnUiThread { msg("Error al imprimir: ${e.message ?: "conexión"}") } }
-        }.start()
+        val closeBtn = Button(this).apply {
+            text = "Cerrar"; isAllCaps = false; setTextColor(ink)
+            background = roundBg(bgGray, 10f)
+            layoutParams = LinearLayout.LayoutParams(-2, dp(44f))
+            setOnClickListener { dlg.dismiss() }
+        }
+        btnRow.addView(printBtn); btnRow.addView(mailBtn); btnRow.addView(closeBtn)
+        outer.addView(btnRow)
+        dlg.show()
     }
 
     private fun makePdf(r: Receipt): File {
         val dir = File(filesDir, "receipts").apply { mkdirs() }; val f = File(dir, "recibo_${r.number}.pdf")
-        val pdf = PdfDocument(); val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create()); val c = page.canvas
-        val showBizName = invoiceFieldEnabled("inv_show_biz_name")
-        val showBizEmail = invoiceFieldEnabled("inv_show_biz_email")
-        val showBizPhone = invoiceFieldEnabled("inv_show_biz_phone")
-        val showCashier = invoiceFieldEnabled("inv_show_cashier")
-        val showCustName = invoiceFieldEnabled("inv_show_cust_name")
-        val showCustId = invoiceFieldEnabled("inv_show_cust_id")
-        val showCustEmail = invoiceFieldEnabled("inv_show_cust_email")
-        val showCustSavings = invoiceFieldEnabled("inv_show_cust_savings")
+        val doc = PdfDocument(); val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create()); val c = page.canvas
+        val docView = buildInvoiceDocumentView(r)
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(555, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        docView.measure(widthSpec, heightSpec)
+        docView.layout(0, 0, 555, docView.measuredHeight.coerceAtLeast(1))
+        c.save(); c.translate(20f, 20f)
+        val scale = minOf(1f, 800f / docView.measuredHeight.coerceAtLeast(1).toFloat())
+        c.scale(scale, scale); docView.draw(c); c.restore()
+        doc.finishPage(page); FileOutputStream(f).use { doc.writeTo(it) }; doc.close(); return f
+    }
 
-        var y = 44f
-        receiptBitmap()?.let { bmp -> val scale = minOf(120f / bmp.width.coerceAtLeast(1), 60f / bmp.height.coerceAtLeast(1)); val dw = (bmp.width * scale).toInt().coerceAtLeast(1); val dh = (bmp.height * scale).toInt().coerceAtLeast(1); c.drawBitmap(Bitmap.createScaledBitmap(bmp, dw, dh, true), 40f, y - 16f, null) }
-        if (showBizName) c.drawText(db.setting("business_name", "JMA Montezuma"), 175f, y, Paint().apply { textSize = 20f; isFakeBoldText = true; color = ink })
-        y += 22f
-        val addr = db.setting("business_address", "").trim()
-        if (addr.isNotBlank()) { c.drawText(addr, 175f, y, Paint().apply { textSize = 11f; color = muted }); y += 15f }
-        if (showBizPhone) { val ph = db.setting("business_phone", "").trim(); if (ph.isNotBlank()) { c.drawText("Tel: $ph", 175f, y, Paint().apply { textSize = 11f; color = muted }); y += 15f } }
-        if (showBizEmail) { val em = db.setting("business_email", "").trim(); if (em.isNotBlank()) { c.drawText("Correo: $em", 175f, y, Paint().apply { textSize = 11f; color = muted }); y += 15f } }
-        val aux = db.setting("receipt_aux_text", "").trim(); if (aux.isNotBlank()) { c.drawText(aux, 175f, y, Paint().apply { textSize = 10.5f; color = muted }); y += 15f }
-        y = maxOf(y + 14f, 128f)
-        c.drawText("Factura Nº ${r.number} · Fecha: ${r.date}", 40f, y, Paint().apply { textSize = 12f; isFakeBoldText = true; color = ink }); y += 18f
-        val infoParts = mutableListOf<String>()
-        if (showCashier) infoParts.add("Cajero: ${sellerNameOnly(r.seller)}")
-        if (showCustName) infoParts.add("Cliente: ${r.customer}")
-        if (showCustId && r.cedula.isNotBlank()) infoParts.add("Cédula: ${r.cedula}")
-        if (showCustEmail && r.email.isNotBlank()) infoParts.add("Correo: ${r.email}")
-        if (infoParts.isNotEmpty()) { c.drawText(infoParts.joinToString(" · "), 40f, y, Paint().apply { textSize = 11f; color = ink }); y += 18f }
-        c.drawText("Método: ${r.method}", 40f, y, Paint().apply { textSize = 11f; color = muted }); y += 22f
-
-        val cols = floatArrayOf(40f, 85f, 235f, 395f, 475f, 555f)
-        val gridPaint = Paint().apply { color = Color.rgb(180, 185, 192); strokeWidth = 1f; style = Paint.Style.STROKE }
-        c.drawRect(cols[0], y, cols[5], y + 24f, Paint().apply { color = Color.rgb(243, 244, 246); style = Paint.Style.FILL })
-        c.drawRect(cols[0], y, cols[5], y + 24f, gridPaint)
-        listOf("Cant.", "Producto", "Descripción", "P. Unit.", "Total").forEachIndexed { i, t -> c.drawText(t, cols[i] + 5f, y + 16f, Paint().apply { textSize = 10.5f; isFakeBoldText = true; color = ink }) }
-        y += 24f
-
-        r.lines.forEach { l ->
-            val qtyStr = if (l.qty % 1.0 == 0.0) l.qty.toInt().toString() else String.format(Locale.US, "%.2f", l.qty)
-            val rowVals = listOf(qtyStr, l.name.take(22), l.resolvedDescription().take(24), fmtInvoiceMoney(l.price), fmtInvoiceMoney(l.total))
-            c.drawRect(cols[0], y, cols[5], y + 22f, gridPaint)
-            rowVals.forEachIndexed { i, v -> c.drawText(v, cols[i] + 5f, y + 15f, Paint().apply { textSize = 10f; color = ink }) }
-            y += 22f
+    private fun printThermal58mm(r: Receipt) {
+        val mac = db.setting("bt_printer_address", "").trim()
+        if (mac.isBlank()) { msg("Configure la MAC de la impresora BT 58mm en Más → Formato de factura"); return }
+        val lines = buildString {
+            appendLine(db.setting("business_name", "JMA Montezuma")); appendLine("Factura: ${r.number}"); appendLine("Fecha: ${r.date}")
+            appendLine("Cajero: ${sellerNameOnly(r.seller)}"); appendLine("Cliente: ${r.customer}"); appendLine("--------------------------------")
+            r.lines.forEach { appendLine("${it.name} x${it.qty.toInt()}  ${money(it.total)}") }
+            appendLine("--------------------------------"); appendLine("TOTAL: ${money(r.total)}"); appendLine("RECIBIDO: ${money(r.received)}"); appendLine("CAMBIO: ${money(r.change)}")
+            if (r.pendingBalance > 0.0) appendLine("SALDO PENDIENTE: ${money(r.pendingBalance)}")
+            appendLine(db.setting("receipt_footer", "Gracias por su compra")); appendLine("\n\n")
         }
-        y += 18f
-        c.drawText("Total: ${fmtInvoiceMoney(r.total)}", 380f, y, Paint().apply { textSize = 14f; isFakeBoldText = true; color = ink }); y += 18f
-        c.drawText("Recibido: ${fmtInvoiceMoney(r.received)}  Cambio: ${fmtInvoiceMoney(r.change)}", 320f, y, Paint().apply { textSize = 11f; color = muted }); y += 16f
-        if (r.pendingBalance > 0) { c.drawText("Saldo pendiente: ${fmtInvoiceMoney(r.pendingBalance)}", 360f, y, Paint().apply { textSize = 11.5f; isFakeBoldText = true; color = redPure }); y += 16f }
-        if (showCustSavings) { c.drawText("Total ahorrado: ${fmtInvoiceMoney(r.savings)}", 360f, y, Paint().apply { textSize = 11.5f; isFakeBoldText = true; color = Color.rgb(22, 101, 52) }); y += 20f }
-        val barcodeDigits = numericInvoiceBarcode(r.number, r.date)
-        generateBarcodeBitmap(barcodeDigits, 440, 74)?.let { bmp -> c.drawBitmap(bmp, 78f, y, null); y += 84f; val tp = Paint().apply { textSize = 11f; color = ink }; val tw = tp.measureText(barcodeDigits); c.drawText(barcodeDigits, (595f - tw) / 2f, y, tp); y += 20f }
-        val web = db.setting("receipt_website", "").trim(); if (web.isNotBlank()) { c.drawText(web, 40f, y, Paint().apply { textSize = 10.5f; color = muted }); y += 16f }
-        c.drawText(db.setting("receipt_footer", "Gracias por su compra"), 40f, y, Paint().apply { textSize = 11f; color = muted })
-        pdf.finishPage(page); FileOutputStream(f).use { pdf.writeTo(it) }; pdf.close(); return f
+        Thread { try { val adapter = BluetoothAdapter.getDefaultAdapter() ?: throw IllegalStateException("Sin Bluetooth"); val device = adapter.getRemoteDevice(mac); val socket = device.createRfcommSocketToServiceRecord(SPP_UUID); socket.connect(); socket.outputStream.use { it.write(lines.toByteArray(Charsets.UTF_8)); it.flush() }; socket.close(); runOnUiThread { msg("Impreso en 58mm") } } catch (e: Exception) { runOnUiThread { msg("Error impresión BT: ${e.message ?: "conexión"}") } } }.start()
     }
 
-    private fun sendReceiptToGmail(pdfFile: File, email: String, r: Receipt) {
+    private fun sendReceiptToGmail(pdf: File, to: String, r: Receipt) {
         try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", pdfFile)
+            if (!pdf.exists()) { msg("No se pudo generar el PDF de la factura"); return }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", pdf)
             val tpl = db.setting("sms_template", "Hola {cliente}, comprobante {numero} por {total}. Saldo: {saldo}.")
-            val body = tpl.replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", fmtInvoiceMoney(r.total)).replace("{saldo}", fmtInvoiceMoney(r.pendingBalance))
-            val intent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(email)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, body); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val gmail = Intent(intent).apply { setPackage("com.google.android.gm") }
-            if (gmail.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmail) } else startActivity(Intent.createChooser(intent, "Enviar factura PDF"))
-        } catch (e: Exception) { msg("Error al enviar correo: ${e.message ?: "no disponible"}") }
+            val bodyTxt = tpl.replace("{cliente}", r.customer).replace("{numero}", r.number).replace("{total}", money(r.total)).replace("{saldo}", money(r.pendingBalance))
+            val sendIntent = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_EMAIL, arrayOf(to)); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, bodyTxt); putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val gmailIntent = Intent(sendIntent).apply { setPackage("com.google.android.gm") }
+            try { if (gmailIntent.resolveActivity(packageManager) != null) { grantUriPermission("com.google.android.gm", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(gmailIntent) } else startActivity(Intent.createChooser(sendIntent, "Enviar factura PDF")) }
+            catch (_: Exception) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO).apply { data = Uri.parse("mailto:${Uri.encode(to)}"); putExtra(Intent.EXTRA_SUBJECT, "Factura ${r.number} - JMA Montezuma"); putExtra(Intent.EXTRA_TEXT, bodyTxt) }, "Enviar correo")) }
+        } catch (e: Exception) { msg("Error al preparar correo: ${e.message ?: "no disponible"}") }
     }
 
-    private fun playScanBeep() {
-        try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) { }
+    private fun playScanBeep() { try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) { } }
+
+    private fun addToCart(productId: Long) {
+        val isAffiliate = selectedCustomer != null
+        val p = db.product(productId, isAffiliate) ?: return
+        val idx = cart.indexOfFirst { !it.isInstant && it.id == p.id }
+        if (idx >= 0) cart[idx] = cart[idx].copy(qty = cart[idx].qty + 1.0) else cart.add(p)
+        salesLeftScrollY = 0; salesRightScrollY = 0
+        activeCustomerDisplayActivityNotify?.invoke()
+        emitCustomerDisplayState(clearedAfterSale = false, force = true)
+        renderApp()
     }
 
     private fun startBarcodeScan(purpose: String = "SALE") {
@@ -3097,10 +3070,30 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
         val surface = SurfaceView(this)
         root.addView(surface)
 
+        val guideBox = View(this).apply {
+            background = roundBg(Color.TRANSPARENT, 12f, Color.argb(210, 255, 255, 255))
+            layoutParams = FrameLayout.LayoutParams(dp(290f), dp(155f), Gravity.CENTER)
+        }
+        root.addView(guideBox)
+
         var camera: android.hardware.Camera? = null
         var cameraId = android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
         var torchOn = false
         val handled = AtomicBoolean(false)
+        val decoding = AtomicBoolean(false)
+        val localReader = MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(
+                        BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A,
+                        BarcodeFormat.UPC_E, BarcodeFormat.CODE_128, BarcodeFormat.CODE_39,
+                        BarcodeFormat.ITF, BarcodeFormat.QR_CODE
+                    ),
+                    DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true
+                )
+            )
+        }
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3131,60 +3124,94 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
         fun applyTorch(cam: android.hardware.Camera, enabled: Boolean) {
             try {
                 val p = cam.parameters
-                val modes = p.supportedFlashModes
-                if (modes != null) {
-                    p.flashMode = if (enabled && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) {
-                        android.hardware.Camera.Parameters.FLASH_MODE_TORCH
-                    } else {
-                        android.hardware.Camera.Parameters.FLASH_MODE_OFF
-                    }
-                    cam.parameters = p
+                val modes = p.supportedFlashModes ?: return
+                p.flashMode = if (enabled && modes.contains(android.hardware.Camera.Parameters.FLASH_MODE_TORCH)) {
+                    android.hardware.Camera.Parameters.FLASH_MODE_TORCH
+                } else {
+                    android.hardware.Camera.Parameters.FLASH_MODE_OFF
                 }
+                cam.parameters = p
             } catch (_: Exception) { }
+        }
+
+        fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
+            val cropW = (w * 0.80).toInt().coerceAtLeast(120)
+            val cropH = (h * 0.48).toInt().coerceAtLeast(80)
+            val left = ((w - cropW) / 2).coerceAtLeast(0)
+            val top = ((h - cropH) / 2).coerceAtLeast(0)
+
+            val sources = listOf(
+                PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false),
+                PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
+            )
+            for (src in sources) {
+                val res = try {
+                    localReader.decodeWithState(BinaryBitmap(HybridBinarizer(src)))
+                } catch (_: Exception) {
+                    try { localReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(src))) } catch (_: Exception) { null }
+                } finally {
+                    localReader.reset()
+                }
+                val txt = res?.text?.trim()
+                if (!txt.isNullOrEmpty()) return txt
+            }
+            return null
         }
 
         fun openCam(holder: SurfaceHolder) {
             try {
                 camera?.setPreviewCallback(null); camera?.stopPreview(); camera?.release(); camera = null
-                handled.set(false)
+                handled.set(false); decoding.set(false)
                 @Suppress("DEPRECATION") val cam = android.hardware.Camera.open(cameraId)
                 camera = cam
                 val params = cam.parameters
                 val focusModes = params.supportedFocusModes
-                if (focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                } else if (focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true) {
-                    params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                when {
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                    focusModes?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true ->
+                        params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO
                 }
+                val minExp = params.minExposureCompensation
+                val maxExp = params.maxExposureCompensation
+                if (maxExp > minExp) {
+                    params.exposureCompensation = ((maxExp - minExp) * 0.25f + minExp).toInt().coerceIn(minExp, maxExp)
+                }
+                params.supportedPreviewSizes?.minByOrNull { sz ->
+                    kotlin.math.abs(sz.width - 1280) + kotlin.math.abs(sz.height - 720)
+                }?.let { params.setPreviewSize(it.width, it.height) }
+
                 cam.parameters = params
                 cam.setDisplayOrientation(90)
                 cam.setPreviewDisplay(holder)
                 applyTorch(cam, torchOn)
                 cam.startPreview()
+
                 cam.setPreviewCallback { data, c ->
-                    if (data == null || c == null || handled.get()) return@setPreviewCallback
+                    if (data == null || c == null || handled.get() || !decoding.compareAndSet(false, true)) return@setPreviewCallback
                     val size = c.parameters.previewSize
-                    val source = PlanarYUVLuminanceSource(data, size.width, size.height, 0, 0, size.width, size.height, false)
-                    val rawResult = try {
-                        barcodeReader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-                    } catch (_: Exception) {
-                        try { barcodeReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source))) } catch (_: Exception) { null }
-                    } finally {
-                        barcodeReader.reset()
-                    }
-                    val code = rawResult?.text?.trim()
-                    if (!code.isNullOrEmpty() && handled.compareAndSet(false, true)) {
-                        c.setPreviewCallback(null); playScanBeep()
-                        runOnUiThread {
-                            dialog.dismiss()
-                            when (scanPurpose) {
-                                "PRODUCT_FORM", "PRODUCT" -> { productBarcodeField?.setText(code); msg("Código escaneado: $code") }
-                                "RETURN_RECEIPT" -> onReturnBarcodeScanned?.invoke(code)
-                                else -> {
-                                    val foundId = db.findProduct(code)
-                                    if (foundId != null) addToCart(foundId) else msg("Código no encontrado: $code")
+                    scanExecutor.execute {
+                        try {
+                            val code = decodeYuvFrame(data, size.width, size.height)
+                            if (!code.isNullOrEmpty() && handled.compareAndSet(false, true)) {
+                                try { c.setPreviewCallback(null) } catch (_: Exception) { }
+                                playScanBeep()
+                                runOnUiThread {
+                                    dialog.dismiss()
+                                    when (scanPurpose) {
+                                        "PRODUCT_FORM", "PRODUCT" -> { productBarcodeField?.setText(code); msg("Código escaneado: $code") }
+                                        "RETURN_RECEIPT" -> onReturnBarcodeScanned?.invoke(code)
+                                        else -> {
+                                            val foundId = db.findProduct(code)
+                                            if (foundId != null) addToCart(foundId) else msg("Código no encontrado: $code")
+                                        }
+                                    }
                                 }
                             }
+                        } finally {
+                            decoding.set(false)
                         }
                     }
                 }
@@ -3224,29 +3251,27 @@ val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL 
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            when (requestCode) {
-                reqReceiptLogoCode -> {
-                    val uri = data.data ?: return
-                    saveCroppedReceiptLogo(uri, 0.65f)
-                    msg("Logo de factura actualizado")
+        if (resultCode == Activity.RESULT_OK && data != null) when (requestCode) {
+            reqReceiptLogoCode -> {
+                val uri = data.data ?: return
+                saveCroppedReceiptLogo(uri, 0.65f)
+                msg("Logotipo de factura actualizado")
+                renderApp()
+            }
+            reqAppIconCode -> {
+                val uri = data.data ?: return
+                pendingAppIconSourceUri = uri
+                showAppIconEditorDialog(uri)
+            }
+            reqSlidesMediaCode -> appendSlideMediaUris(data)
+            reqRestoreJsonCode -> {
+                val uri = data.data ?: return
+                try {
+                    val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    msg(restoreBackupJson(content))
                     renderApp()
-                }
-                reqAppIconCode -> {
-                    val uri = data.data ?: return
-                    pendingAppIconSourceUri = uri
-                    showAppIconEditorDialog(uri)
-                }
-                reqSlidesMediaCode -> appendSlideMediaUris(data)
-                reqRestoreJsonCode -> {
-                    val uri = data.data ?: return
-                    try {
-                        val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                        msg(restoreBackupJson(content))
-                        renderApp()
-                    } catch (e: Exception) {
-                        msg("Error al restaurar JSON: ${e.message ?: "archivo inválido"}")
-                    }
+                } catch (e: Exception) {
+                    msg("Error al restaurar JSON: ${e.message ?: "archivo inválido"}")
                 }
             }
         }
