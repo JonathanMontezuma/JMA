@@ -3067,8 +3067,16 @@ class MainActivity : Activity() {
             if (closing.get() || isFinishing || isDestroyed) return
             try {
                 releaseCam(); decoding.set(false)
-                @Suppress("DEPRECATION") val cam = try { android.hardware.Camera.open(cameraId) } catch (_: Exception) { android.hardware.Camera.open() }
-                camera = cam; val params = cam.parameters
+                @Suppress("DEPRECATION") val cam = try {
+    android.hardware.Camera.open(cameraId)
+} catch (_: Exception) {
+    try { android.hardware.Camera.open() } catch (_: Exception) { null }
+} ?: run {
+    runOnUiThread { msg("No se pudo abrir la cámara") }
+    return
+}
+camera = cam; val params = cam.parameters
+
                 try { val fm = params.supportedFocusModes; when { fm?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE; fm?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO; fm?.contains(android.hardware.Camera.Parameters.FOCUS_MODE_AUTO) == true -> params.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_AUTO } } catch (_: Exception) { }
                 //try { val minE = params.minExposureCompensation; val maxE = params.maxExposureCompensation; if (maxE > minE) params.exposureCompensation = ((maxE - minE) * 0.45f + minE).toInt().coerceIn(minE, maxE) } catch (_: Exception) { }
                 //try { params.supportedPreviewSizes?.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) }?.let { params.setPreviewSize(it.width, it.height) } } catch (_: Exception) { }
