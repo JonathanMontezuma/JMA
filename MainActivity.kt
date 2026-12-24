@@ -2698,7 +2698,9 @@ class MainActivity : Activity() {
         minDiscCheck.setOnCheckedChangeListener { _, checked -> minDiscBox.visibility = if (checked) View.VISIBLE else View.GONE }
         val savedDays = (existing?.getOrNull(15) ?: "").split(",").map { it.trim().uppercase(Locale.US) }.toSet()
         val daysTitle = TextView(this).apply { text = "Días de descuento (opcional, vacío = todos)"; textSize = 12f; setTextColor(muted); setPadding(0, dp(6f), 0, dp(2f)) }
-        val daysRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; val daysRow2 = LinearLayout.apply { orientation = LinearLayout.HORIZONTAL }
+        val daysRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+val daysRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
         val dayChecks = mutableMapOf<String, CheckBox>()
         WEEKDAY_CODES.forEachIndexed { idx, code -> val cb = CheckBox(this).apply { text = WEEKDAY_LABELS[idx]; isChecked = code in savedDays }; dayChecks[code] = cb; if (idx < 4) daysRow1.addView(cb) else daysRow2.addView(cb) }
         val existingBuy = existing?.get(8)?.toIntOrNull() ?: 0; val existingPay = existing?.get(9)?.toIntOrNull() ?: 0; val hasPromo = existingBuy > 1 && existingPay in 1 until existingBuy
