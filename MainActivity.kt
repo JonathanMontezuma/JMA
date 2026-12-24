@@ -2970,7 +2970,8 @@ class MainActivity : Activity() {
     private fun makePdf(r: Receipt): File {
         val dir = File(filesDir, "receipts").apply { mkdirs() }; val file = File(dir, "factura_${r.number}.pdf")
         val docView = buildInvoiceDocumentView(r); val widthPx = 595; val heightPx = 842
-        docView.measure(View.MeasureSpec.makeMeasureSpec(widthPx - 48, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.UNSPECIFIED))
+        docView.measure(View.MeasureSpec.makeMeasureSpec(widthPx - 48, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+
         val contentH = docView.measuredHeight.coerceAtLeast(300); val pages = ((contentH - 1) / (heightPx - 48)) + 1
         val pdf = PdfDocument()
         for (pageIdx in 0 until pages) {
