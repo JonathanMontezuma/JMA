@@ -3083,35 +3083,35 @@ camera = cam; val params = cam.parameters
                 try { cam.parameters = params } catch (_: Exception) { }
                 try { cam.setDisplayOrientation(90) } catch (_: Exception) { }
                 if (!holder.surface.isValid) return
-                cam.setPreviewDisplay(holder); applyTorch(cam, torchOn); cam.startPreview()
+                cam.setPreviewDisplay(holder); cam.startPreview()
                    
-          cam.setPreviewCallback { data, c ->
-                    try {
-                        if (data == null || c == null || closing.get() || !decoding.compareAndSet(false, true)) return@setPreviewCallback
-                        val size = c.parameters.previewSize
-                        scanExecutor.execute {
-                            try {
-                                val code = decodeYuvFrame(data, size.width, size.height)
-                                val now = System.currentTimeMillis()
-                                if (!code.isNullOrEmpty() && !(code == lastCode && now - lastCodeTime < 1200L)) {
-                                    lastCode = code; lastCodeTime = now; playScanBeep()
-                                    runOnUiThread {
-                                        if (closing.get() || !dialog.isShowing) return@runOnUiThread
-                                        when (scanPurpose) {
-                                            "PRODUCT_FORM", "PRODUCT" -> { closing.set(true); releaseCam(); dialog.dismiss(); productBarcodeField?.setText(code); msg("Código escaneado: $code") }
-                                            "RETURN_RECEIPT" -> { closing.set(true); releaseCam(); dialog.dismiss(); onReturnBarcodeScanned?.invoke(code) }
-                                            else -> {
-                                                val foundId = try { db.findProduct(code) } catch (_: Exception) { null }
-                                                if (foundId != null) { try { addToCart(foundId); scannedCount++; countTv.text = "Escaneados: $scannedCount" } catch (_: Exception) { msg("No se pudo agregar") } }
-                                                else msg("Código no encontrado: $code")
-                                            }
-                                        }
-                                    }
-                                }
-                            } finally { decoding.set(false) }
-                        }
-                    } catch (_: Exception) { decoding.set(false) }
-                }
+       //   cam.setPreviewCallback { data, c ->
+                  //  try {
+                       // if (data == null || c == null || closing.get() || !decoding.compareAndSet(false, true)) return@setPreviewCallback
+                      //  val size = c.parameters.previewSize
+                     //   scanExecutor.execute {
+                 //           try {
+                              //  val code = decodeYuvFrame(data, size.width, size.height)
+                              //  val now = System.currentTimeMillis()
+                             //   if (!code.isNullOrEmpty() && !(code == lastCode && now - lastCodeTime < 1200L)) {
+                                   // lastCode = code; lastCodeTime = now; playScanBeep()
+                                  //  runOnUiThread {
+                                   //     if (closing.get() || !dialog.isShowing) return@runOnUiThread
+                                      //  when (scanPurpose) {
+                                      //      "PRODUCT_FORM", "PRODUCT" -> { closing.set(true); releaseCam(); dialog.dismiss(); productBarcodeField?.setText(code); msg("Código escaneado: $code") }
+                                          //  "RETURN_RECEIPT" -> { closing.set(true); releaseCam(); dialog.dismiss(); onReturnBarcodeScanned?.invoke(code) }
+                                           // else -> {
+                                              //  val foundId = try { db.findProduct(code) } catch (_: Exception) { null }
+                                               // if (foundId != null) { try { addToCart(foundId); scannedCount++; countTv.text = "Escaneados: $scannedCount" } catch (_: Exception) { msg("No se pudo agregar") } }
+                                             //  else msg("Código no encontrado: $code")
+                                         //   }
+                                    //    }
+                         //           }
+                              //  }
+                        //    } finally { decoding.set(false) }
+                       // }
+                  //  } catch (_: Exception) { decoding.set(false) }
+          //  }
             } catch (_: Exception) { msg("No se pudo abrir la cámara"); try { dialog.dismiss() } catch (_: Exception) { } }
         }
         torchBtn.setOnClickListener { torchOn = !torchOn; torchBtn.text = if (torchOn) "Linterna: ON" else "Linterna: OFF"; camera?.let { applyTorch(it, torchOn) } }
