@@ -3076,9 +3076,8 @@ class MainActivity : Activity() {
                 try { cam.setDisplayOrientation(90) } catch (_: Exception) { }
                 if (!holder.surface.isValid) return
                 cam.setPreviewDisplay(holder); applyTorch(cam, torchOn); cam.startPreview()
-                    
-                )
-                                cam.setPreviewCallback { data, c ->
+                   
+          cam.setPreviewCallback { data, c ->
                     try {
                         if (data == null || c == null || closing.get() || !decoding.compareAndSet(false, true)) return@setPreviewCallback
                         val size = c.parameters.previewSize
