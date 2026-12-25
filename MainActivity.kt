@@ -3070,11 +3070,13 @@ fun applyTorch(cam: android.hardware.Camera, enabled: Boolean) {
 fun tryDecode(src: PlanarYUVLuminanceSource): String? {
     val r1 = try { localReader.decodeWithState(BinaryBitmap(HybridBinarizer(src))) } catch (_: Exception) { null }
     localReader.reset()
-    r1?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val t1 = r1?.text?.trim().orEmpty()
+    if (t1.length >= 6 && t1.all { it.isDigit() || it.isLetterOrDigit() }) return t1
 
     val r2 = try { localReader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(src))) } catch (_: Exception) { null }
     localReader.reset()
-    r2?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val t2 = r2?.text?.trim().orEmpty()
+    if (t2.length >= 6 && t2.all { it.isDigit() || it.isLetterOrDigit() }) return t2
 
     return null
 }
@@ -3082,19 +3084,14 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
 fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
     if (w <= 0 || h <= 0 || data.size < (w * h * 3) / 2) return null
 
-    val cropW = (w * 0.90).toInt().coerceIn(240, w)
-    val cropH = (h * 0.65).toInt().coerceIn(160, h)
+    // Franja central más acotada para evitar ruido de bordes y lecturas falsas
+    val cropW = (w * 0.75).toInt().coerceIn(240, w)
+    val cropH = (h * 0.35).toInt().coerceIn(120, h)
     val left = (w - cropW) / 2
     val top = (h - cropH) / 2
 
-    val cropSrc = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-    tryDecode(cropSrc)?.let { return it }
-
-    val fullSrc = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
-    tryDecode(fullSrc)?.let { return it }
-
-    val invCrop = cropSrc.invert() as PlanarYUVLuminanceSource
-    return tryDecode(invCrop)
+    val centerSrc = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
+    return tryDecode(centerSrc)
 }
 
 fun releaseCam() {
