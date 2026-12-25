@@ -3083,15 +3083,39 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
 
 fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
     if (w <= 0 || h <= 0 || data.size < (w * h * 3) / 2) return null
+    fun validEan13(c: String): Boolean {
+        if (c.length != 13 || !c.all { it.isDigit() }) return false
+        var s = 0
+        for (i in 0 until 12) s += (c[i] - '0') * if (i % 2 == 0) 1 else 3
+        return ((10 - (s % 10)) % 10) == (c[12] - '0')
+    }
+    fun validUpcA(c: String): Boolean {
+        if (c.length != 12 || !c.all { it.isDigit() }) return false
+        var s = 0
+        for (i in 0 until 11) s += (c[i] - '0') * if (i % 2 == 0) 3 else 1
+        return ((10 - (s % 10)) % 10) == (c[11] - '0')
+    }
+    fun clean(raw: String?): String? {
+        val t = raw?.filter { it.isLetterOrDigit() }?.trim().orEmpty()
+        if (t.length < 8) return null
+        if (t.all { it.isDigit() }) {
+            return when (t.length) {
+                13 -> if (validEan13(t)) t else null
+                12 -> if (validUpcA(t)) t else null
+                8, 14 -> t
+                else -> null
+            }
+        }
+        return t
+    }
 
-    // Franja central más acotada para evitar ruido de bordes y lecturas falsas
     val cropW = (w * 0.75).toInt().coerceIn(240, w)
     val cropH = (h * 0.35).toInt().coerceIn(120, h)
     val left = (w - cropW) / 2
     val top = (h - cropH) / 2
 
     val centerSrc = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-    return tryDecode(centerSrc)
+    return clean(tryDecode(centerSrc))
 }
 
 fun releaseCam() {
@@ -3141,6 +3165,9 @@ fun openCam(holder: SurfaceHolder) {
         cam.setPreviewDisplay(holder)
         cam.startPreview()
 
+        var candidateCode = ""
+        var candidateHits = 0
+
         cam.setPreviewCallback { data, c ->
             try {
                 if (data == null || c == null || closing.get() || !dialog.isShowing) return@setPreviewCallback
@@ -3155,9 +3182,19 @@ fun openCam(holder: SurfaceHolder) {
                 try {
                     scanExecutor.execute {
                         try {
-                            val code = try { decodeYuvFrame(frameCopy, w, h) } catch (_: Exception) { null }
+                            val raw = try { decodeYuvFrame(frameCopy, w, h) } catch (_: Exception) { null }
+                            val code = raw?.filter { it.isLetterOrDigit() }?.trim()?.takeIf { it.length >= 8 }
+                            if (code == null) {
+                                candidateCode = ""
+                                candidateHits = 0
+                                return@execute
+                            }
+                            if (code == candidateCode) candidateHits++ else { candidateCode = code; candidateHits = 1 }
+                            if (candidateHits < 2) return@execute
+                            candidateHits = 0
+
                             val now = System.currentTimeMillis()
-                            if (!code.isNullOrEmpty() && (code != lastCode || now - lastCodeTime > 650L)) {
+                            if (code != lastCode || now - lastCodeTime > 650L) {
                                 lastCode = code
                                 lastCodeTime = now
                                 runOnUiThread {
@@ -3165,10 +3202,11 @@ fun openCam(holder: SurfaceHolder) {
                                     try { playScanBeep() } catch (_: Exception) { }
                                     when (scanPurpose) {
                                         "PRODUCT_FORM", "PRODUCT" -> {
-                                            closing.set(true)
-                                            releaseCam()
-                                            dialog.dismiss()
-                                            msg(code)
+    closing.set(true)
+    releaseCam()
+    dialog.dismiss()
+    productBarcodeField?.setText(code)
+    msg("Código: $code")
                                         }
                                         "RETURN_RECEIPT" -> {
                                             closing.set(true)
