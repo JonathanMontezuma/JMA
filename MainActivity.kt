@@ -3089,19 +3089,23 @@ camera = cam; val params = cam.parameters
     try {
         if (data == null || c == null || closing.get() || !dialog.isShowing) return@setPreviewCallback
         val size = try { c.parameters?.previewSize } catch (_: Exception) { null } ?: return@setPreviewCallback
-        if (size.width <= 0 || size.height <= 0) return@setPreviewCallback
+        val w = size.width
+        val h = size.height
+        if (w <= 0 || h <= 0) return@setPreviewCallback
+
+        val minYuvBytes = (w * h * 3) / 2
+        if (data.size < minYuvBytes) return@setPreviewCallback
+
         if (!decoding.compareAndSet(false, true)) return@setPreviewCallback
 
         val frameCopy = data.copyOf()
-        val w = size.width
-        val h = size.height
 
         try {
             scanExecutor.execute {
                 try {
                     val code = try { decodeYuvFrame(frameCopy, w, h) } catch (_: Exception) { null }
                     val now = System.currentTimeMillis()
-                    if (!code.isNullOrEmpty() && (code != lastCode || now - lastCodeTime > 1200L)) {
+                    if (!code.isNullOrEmpty() && (code != lastCode || now - lastCodeTime > 650L)) {
                         lastCode = code
                         lastCodeTime = now
                         runOnUiThread {
@@ -3109,10 +3113,18 @@ camera = cam; val params = cam.parameters
                             try { playScanBeep() } catch (_: Exception) { }
                             when (scanPurpose) {
                                 "PRODUCT_FORM", "PRODUCT" -> {
+                                    val target = pendingBarcodeField
+                                    pendingBarcodeField = null
                                     closing.set(true)
                                     releaseCam()
                                     dialog.dismiss()
-                                    msg(code)
+                                    if (target != null) {
+                                        target.setText(code)
+                                        target.setSelection(code.length)
+                                        target.requestFocus()
+                                    } else {
+                                        msg("Código leído: $code")
+                                    }
                                 }
                                 "RETURN_RECEIPT" -> {
                                     closing.set(true)
