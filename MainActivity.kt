@@ -3083,10 +3083,12 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
 
  fun rotateLuminance90Cw(yuv: ByteArray, w: Int, h: Int): ByteArray {
     val out = ByteArray(w * h)
-    var i = 0
+    var dst = 0
     for (x in 0 until w) {
-        for (y in h - 1 downTo 0) {
-            out[i++] = yuv[y * w + x]
+        var src = (h - 1) * w + x
+        repeat(h) {
+            out[dst++] = yuv[src]
+            src -= w
         }
     }
     return out
@@ -3096,33 +3098,30 @@ fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
     if (w <= 0 || h <= 0 || data.size < (w * h * 3) / 2) return null
 
     fun accept(raw: String?): String? {
-        val t = raw?.trim().orEmpty()
-        if (t.length < 4) return null
-        val compact = t.filter { it.isLetterOrDigit() }
+        val compact = raw?.trim()?.filter { it.isLetterOrDigit() }.orEmpty()
         return if (compact.length >= 4) compact else null
     }
 
-    // 1. Original: centro amplio y cuadro completo
-    val cropW = (w * 0.92).toInt().coerceIn(240, w)
-    val cropH = (h * 0.65).toInt().coerceIn(140, h)
+    // 1. Vía rápida: franja central en original (cubre códigos horizontales sin rotar)
+    val cropW = (w * 0.85).toInt().coerceIn(240, w)
+    val cropH = (h * 0.45).toInt().coerceIn(120, h)
     val left = (w - cropW) / 2
     val top = (h - cropH) / 2
 
     accept(tryDecode(PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)))?.let { return it }
-    accept(tryDecode(PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)))?.let { return it }
 
-    // 2. Rotado 90° (retrato): clave cuando la cámara trasera no lee en horizontal
+    // 2. Rotado 90° solo en franja central (retrato)
     val rotY = rotateLuminance90Cw(data, w, h)
     val rw = h
     val rh = w
-    val rCropW = (rw * 0.92).toInt().coerceIn(240, rw)
-    val rCropH = (rh * 0.65).toInt().coerceIn(140, rh)
+    val rCropW = (rw * 0.85).toInt().coerceIn(240, rw)
+    val rCropH = (rh * 0.45).toInt().coerceIn(120, rh)
     val rLeft = (rw - rCropW) / 2
     val rTop = (rh - rCropH) / 2
 
-    accept(tryDecode(PlanarYUVLuminanceSource(rotY, rw, rh, rLeft, rTop, rCropW, rCropH, false)))?.let { return it }
-    return accept(tryDecode(PlanarYUVLuminanceSource(rotY, rw, rh, 0, 0, rw, rh, false)))
+    return accept(tryDecode(PlanarYUVLuminanceSource(rotY, rw, rh, rLeft, rTop, rCropW, rCropH, false)))
 }
+
 
 fun releaseCam() {
     try { camera?.setPreviewCallbackWithBuffer(null) } catch (_: Exception) { }
