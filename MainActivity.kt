@@ -3081,7 +3081,7 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
     return null
 }
 
-private fun rotateLuminance90Cw(yuv: ByteArray, w: Int, h: Int): ByteArray {
+ fun rotateLuminance90Cw(yuv: ByteArray, w: Int, h: Int): ByteArray {
     val out = ByteArray(w * h)
     var i = 0
     for (x in 0 until w) {
