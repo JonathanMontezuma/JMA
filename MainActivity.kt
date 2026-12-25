@@ -3081,50 +3081,47 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
     return null
 }
 
+private fun rotateLuminance90Cw(yuv: ByteArray, w: Int, h: Int): ByteArray {
+    val out = ByteArray(w * h)
+    var i = 0
+    for (x in 0 until w) {
+        for (y in h - 1 downTo 0) {
+            out[i++] = yuv[y * w + x]
+        }
+    }
+    return out
+}
+
 fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
     if (w <= 0 || h <= 0 || data.size < (w * h * 3) / 2) return null
 
-    fun validEan13(c: String): Boolean {
-        if (c.length != 13 || !c.all { it.isDigit() }) return false
-        var s = 0
-        for (i in 0 until 12) s += (c[i] - '0') * if (i % 2 == 0) 1 else 3
-        return ((10 - (s % 10)) % 10) == (c[12] - '0')
-    }
-
-    fun validUpcA(c: String): Boolean {
-        if (c.length != 12 || !c.all { it.isDigit() }) return false
-        var s = 0
-        for (i in 0 until 11) s += (c[i] - '0') * if (i % 2 == 0) 3 else 1
-        return ((10 - (s % 10)) % 10) == (c[11] - '0')
-    }
-
-    fun clean(raw: String?): String? {
+    fun accept(raw: String?): String? {
         val t = raw?.trim().orEmpty()
         if (t.length < 4) return null
         val compact = t.filter { it.isLetterOrDigit() }
-        if (compact.length < 4) return null
-        if (compact.all { it.isDigit() }) {
-            return when (compact.length) {
-                13 -> if (validEan13(compact)) compact else compact // no descartar en lectura en vivo
-                12 -> if (validUpcA(compact)) compact else compact
-                else -> compact
-            }
-        }
-        return t
+        return if (compact.length >= 4) compact else null
     }
 
-    // 1. Intento en franja central amplia
+    // 1. Original: centro amplio y cuadro completo
     val cropW = (w * 0.92).toInt().coerceIn(240, w)
     val cropH = (h * 0.65).toInt().coerceIn(140, h)
     val left = (w - cropW) / 2
     val top = (h - cropH) / 2
 
-    val centerSrc = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-    clean(tryDecode(centerSrc))?.let { return it }
+    accept(tryDecode(PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)))?.let { return it }
+    accept(tryDecode(PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)))?.let { return it }
 
-    // 2. Respaldo en todo el cuadro si no leyó en el centro
-    val fullSrc = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
-    return clean(tryDecode(fullSrc))
+    // 2. Rotado 90° (retrato): clave cuando la cámara trasera no lee en horizontal
+    val rotY = rotateLuminance90Cw(data, w, h)
+    val rw = h
+    val rh = w
+    val rCropW = (rw * 0.92).toInt().coerceIn(240, rw)
+    val rCropH = (rh * 0.65).toInt().coerceIn(140, rh)
+    val rLeft = (rw - rCropW) / 2
+    val rTop = (rh - rCropH) / 2
+
+    accept(tryDecode(PlanarYUVLuminanceSource(rotY, rw, rh, rLeft, rTop, rCropW, rCropH, false)))?.let { return it }
+    return accept(tryDecode(PlanarYUVLuminanceSource(rotY, rw, rh, 0, 0, rw, rh, false)))
 }
 
 fun releaseCam() {
