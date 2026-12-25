@@ -3083,39 +3083,48 @@ fun tryDecode(src: PlanarYUVLuminanceSource): String? {
 
 fun decodeYuvFrame(data: ByteArray, w: Int, h: Int): String? {
     if (w <= 0 || h <= 0 || data.size < (w * h * 3) / 2) return null
+
     fun validEan13(c: String): Boolean {
         if (c.length != 13 || !c.all { it.isDigit() }) return false
         var s = 0
         for (i in 0 until 12) s += (c[i] - '0') * if (i % 2 == 0) 1 else 3
         return ((10 - (s % 10)) % 10) == (c[12] - '0')
     }
+
     fun validUpcA(c: String): Boolean {
         if (c.length != 12 || !c.all { it.isDigit() }) return false
         var s = 0
         for (i in 0 until 11) s += (c[i] - '0') * if (i % 2 == 0) 3 else 1
         return ((10 - (s % 10)) % 10) == (c[11] - '0')
     }
+
     fun clean(raw: String?): String? {
-        val t = raw?.filter { it.isLetterOrDigit() }?.trim().orEmpty()
-        if (t.length < 8) return null
-        if (t.all { it.isDigit() }) {
-            return when (t.length) {
-                13 -> if (validEan13(t)) t else null
-                12 -> if (validUpcA(t)) t else null
-                8, 14 -> t
-                else -> null
+        val t = raw?.trim().orEmpty()
+        if (t.length < 4) return null
+        val compact = t.filter { it.isLetterOrDigit() }
+        if (compact.length < 4) return null
+        if (compact.all { it.isDigit() }) {
+            return when (compact.length) {
+                13 -> if (validEan13(compact)) compact else compact // no descartar en lectura en vivo
+                12 -> if (validUpcA(compact)) compact else compact
+                else -> compact
             }
         }
         return t
     }
 
-    val cropW = (w * 0.75).toInt().coerceIn(240, w)
-    val cropH = (h * 0.35).toInt().coerceIn(120, h)
+    // 1. Intento en franja central amplia
+    val cropW = (w * 0.92).toInt().coerceIn(240, w)
+    val cropH = (h * 0.65).toInt().coerceIn(140, h)
     val left = (w - cropW) / 2
     val top = (h - cropH) / 2
 
     val centerSrc = PlanarYUVLuminanceSource(data, w, h, left, top, cropW, cropH, false)
-    return clean(tryDecode(centerSrc))
+    clean(tryDecode(centerSrc))?.let { return it }
+
+    // 2. Respaldo en todo el cuadro si no leyó en el centro
+    val fullSrc = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
+    return clean(tryDecode(fullSrc))
 }
 
 fun releaseCam() {
