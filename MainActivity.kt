@@ -3112,13 +3112,13 @@ camera = cam; val params = cam.parameters
                                     closing.set(true)
                                     releaseCam()
                                     dialog.dismiss()
-                                    productBarcode... // mantén tu llamada exacta aquí
+                                    msg(code)
                                 }
                                 "RETURN_RECEIPT" -> {
                                     closing.set(true)
                                     releaseCam()
                                     dialog.dismiss()
-                                    onReturnBarcodeScanned... // mantén tu llamada exacta aquí
+                                    msg(code)
                                 }
                                 else -> {
                                     val foundId = try { db.findProduct(code) } catch (_: Exception) { null }
@@ -3144,6 +3144,7 @@ camera = cam; val params = cam.parameters
         decoding.set(false)
     }
 }
+
 
             } catch (_: Exception) { msg("No se pudo abrir la cámara"); try { dialog.dismiss() } catch (_: Exception) { } }
         }
