@@ -706,96 +706,157 @@ class PosDb(a: Activity) : SQLiteOpenHelper(a, "jma_montezuma.db", null, 12) {
         } finally { d.endTransaction() }
     }
 
-    fun saveSale(seller: String, cedula: String?, customer: String?, email: String?, cart: List<CartLine>, method: String, received: Double, change: Double, creditInitialPayment: Double = 0.0, giftCardNumber: String? = null, giftCardAmount: Double = 0.0): Receipt {
-        val d = writableDatabase; d.beginTransaction()
-        try {
-            if (method == "CREDITO") require(!cedula.isNullOrBlank() && !customer.isNullOrBlank())
-            for (line in cart) {
-                if (line.isInstant) continue
-                val stock = d.rawQuery("SELECT stock FROM products WHERE id=?", arrayOf(line.id.toString())).use { if (it.moveToFirst()) it.getDouble(0) else -1.0 }
-                require(stock >= line.qty) { "Existencia insuficiente: ${line.name}" }
-            }
-            val isAffiliate = customer != null
-            val minDiscThreshold = setting("min_discount_amount", "0").replace(',', '.').toDoubleOrNull() ?: 0.0
-            val linesApplied = evaluateCartLines(cart, isAffiliate, minDiscThreshold)
-            val total = linesApplied.sumOf { it.total }
-            if (method == "TARJETA_REGALO") {
-                require(!cedula.isNullOrBlank() && !customer.isNullOrBlank()) { "Tarjeta de regalo requiere un cliente afiliado" }
-                val cardNum = giftCardNumber?.trim().orEmpty()
-                val card = giftCardByNumber(cardNum) ?: throw IllegalArgumentException("Tarjeta de regalo no encontrada")
-                require(card.cedula == cedula.trim() && card.customerName.equals(customer.trim(), ignoreCase = true)) { "La tarjeta no pertenece a este afiliado" }
-                require(giftCardAmount > 0.0 && card.balance >= giftCardAmount - 0.0001) { "Fondo insuficiente en tarjeta de regalo" }
-            }
-            val savings = linesApplied.sumOf { line -> ((line.qty * line.price) - line.gross).coerceAtLeast(0.0) + line.discountAmount }
-            val ts = System.currentTimeMillis()
-            val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
-            val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
-            val countToday = d.rawQuery("SELECT COUNT(*) FROM sales WHERE date LIKE ?", arrayOf("$dayStr%")).use { it.moveToFirst(); it.getInt(0) } + 1
-            val number = "JMA-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ts))}-${countToday.toString().padStart(4, '0')}"
+    fun saveSale(
+    seller: String,
+    cedula: String?,
+    customer: String?,
+    email: String?,
+    cart: List<CartLine>,
+    method: String,
+    received: Double,
+    change: Double,
+    creditInitialPayment: Double = 0.0,
+    giftCardNumber: String? = null,
+    giftCardAmount: Double = 0.0
+): Receipt {
+    val d = writableDatabase; d.beginTransaction()
+    try {
+        if (method == "CREDITO") require(!cedula.isNullOrBlank() && !customer.isNullOrBlank())
+        for (line in cart) {
+            if (line.isInstant) continue
+            val stock = d.rawQuery("SELECT stock FROM products WHERE id=?", arrayOf(line.id.toString())).use { if (it.moveToFirst()) it.getDouble(0) else -1.0 }
+            require(stock >= line.qty) { "Existencia insuficiente: ${line.name}" }
+        }
+        val isAffiliate = customer != null
+        val minDiscThreshold = setting("min_discount_amount", "0").replace(',', '.').toDoubleOrNull() ?: 0.0
+        val linesApplied = evaluateCartLines(cart, isAffiliate, minDiscThreshold)
+        val total = linesApplied.sumOf { it.total }
+        if (method == "TARJETA_REGALO") {
+            require(!cedula.isNullOrBlank() && !customer.isNullOrBlank()) { "Tarjeta de regalo requiere un cliente afiliado" }
+            val cardNum = giftCardNumber?.trim().orEmpty()
+            val card = giftCardByNumber(cardNum) ?: throw IllegalArgumentException("Tarjeta de regalo no encontrada")
+            require(card.cedula == cedula.trim() && card.customerName.equals(customer.trim(), ignoreCase = true)) { "La tarjeta no pertenece a este afiliado" }
+            require(giftCardAmount > 0.0 && card.balance >= giftCardAmount - 0.0001) { "Fondo insuficiente en tarjeta de regalo" }
+        }
+        val savings = linesApplied.sumOf { line -> ((line.qty * line.price) - line.gross).coerceAtLeast(0.0) + line.discountAmount }
+        val ts = System.currentTimeMillis()
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
+        val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
+        val countToday = d.rawQuery("SELECT COUNT(*) FROM sales WHERE date LIKE ?", arrayOf("$dayStr%")).use { it.moveToFirst(); it.getInt(0) } + 1
+        val number = "JMA-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ts))}-${countToday.toString().padStart(4, '0')}"
 
-            val clampedInitialPay = if (method == "CREDITO") creditInitialPayment.coerceIn(0.0, total) else 0.0
-            val recordedTotal = if (method == "CREDITO") clampedInitialPay else total
+        val clampedInitialPay = if (method == "CREDITO") creditInitialPayment.coerceIn(0.0, total) else 0.0
+        val recordedTotal = if (method == "CREDITO") clampedInitialPay else total
 
-            val id = d.insertOrThrow("sales", null, ContentValues().apply {
-                put("number", number); put("seller", seller); put("customer", customer); put("cedula", cedula); put("email", email)
-                put("total", recordedTotal); put("method", method); put("received", received); put("change", change); put("date", dateStr)
+        val hasSavingsCol = d.rawQuery("PRAGMA table_info(sales)", null).use { c ->
+            var found = false
+            while (c.moveToNext()) {
+                if (c.getString(c.getColumnIndexOrThrow("name")) == "savings") {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+
+        val id = d.insertOrThrow("sales", null, ContentValues().apply {
+            put("number", number); put("seller", seller); put("customer", customer); put("cedula", cedula); put("email", email)
+            put("total", recordedTotal)
+            if (hasSavingsCol) put("savings", savings)
+            put("method", method); put("received", received); put("change", change); put("date", dateStr)
+        })
+
+        var remainingInitialPay = clampedInitialPay
+        linesApplied.forEach { line ->
+            val persistedDiscount = if (line.discount > 0.0) line.discount else ((line.qty * line.price) - line.gross).coerceAtLeast(0.0) + line.discountAmount
+            d.insertOrThrow("sale_items", null, ContentValues().apply {
+                put("sale_id", id)
+                if (line.isInstant) putNull("product_id") else put("product_id", line.id)
+                put("name", line.name); put("qty", line.qty)
+                put("price", line.price); put("tax", line.tax); put("discount", persistedDiscount); put("line_total", line.total)
             })
-
-            var remainingInitialPay = clampedInitialPay
-            linesApplied.forEach { line ->
-                d.insertOrThrow("sale_items", null, ContentValues().apply {
-                    put("sale_id", id)
+            if (!line.isInstant) {
+                d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
+            }
+            if (method == "CREDITO" && cedula != null && customer != null) {
+                val paidForItem = minOf(line.total, remainingInitialPay)
+                remainingInitialPay = (remainingInitialPay - paidForItem).coerceAtLeast(0.0)
+                val statusItem = if (line.total - paidForItem <= 0.01) "PAGADO" else "PENDIENTE"
+                d.insertOrThrow("credit_items", null, ContentValues().apply {
+                    put("cedula", cedula); put("customer_name", customer)
                     if (line.isInstant) putNull("product_id") else put("product_id", line.id)
-                    put("name", line.name); put("qty", line.qty)
-                    put("price", line.price); put("tax", line.tax); put("discount", line.discount); put("line_total", line.total)
+                    put("product_name", line.name); put("qty", line.qty); put("unit_price", line.price)
+                    put("tax", line.tax); put("discount", persistedDiscount); put("total", line.total)
+                    put("paid", paidForItem); put("date", dateStr); put("status", statusItem)
                 })
-                if (!line.isInstant) {
-                    d.execSQL("UPDATE products SET stock=stock-? WHERE id=?", arrayOf(line.qty, line.id))
-                }
-                if (method == "CREDITO" && cedula != null && customer != null) {
-                    val paidForItem = minOf(line.total, remainingInitialPay)
-                    remainingInitialPay = (remainingInitialPay - paidForItem).coerceAtLeast(0.0)
-                    val statusItem = if (line.total - paidForItem <= 0.01) "PAGADO" else "PENDIENTE"
-                    d.insertOrThrow("credit_items", null, ContentValues().apply {
-                        put("cedula", cedula); put("customer_name", customer)
-                        if (line.isInstant) putNull("product_id") else put("product_id", line.id)
-                        put("product_name", line.name); put("qty", line.qty); put("unit_price", line.price)
-                        put("tax", line.tax); put("discount", line.discount); put("total", line.total)
-                        put("paid", paidForItem); put("date", dateStr); put("status", statusItem)
-                    })
-                }
             }
-            if (method == "TARJETA_REGALO" && !giftCardNumber.isNullOrBlank() && giftCardAmount > 0.0) {
-                debitGiftCardInternal(d, giftCardNumber.trim(), giftCardAmount, "Factura $number", seller)
-            }
-            val pending = if (cedula != null) customerDebt(cedula) else 0.0
-            d.setTransactionSuccessful()
-            return Receipt(
-                id, number, seller, customer ?: "Consumidor final", cedula ?: "", email ?: "",
-                isAffiliate, if (method == "CREDITO" && clampedInitialPay > 0.0) "CREDITO (ABONO ${money(clampedInitialPay)})" else method,
-                total, savings, received, change, pending, dateStr, linesApplied
-            )
-        } finally { d.endTransaction() }
+        }
+        if (method == "TARJETA_REGALO" && !giftCardNumber.isNullOrBlank() && giftCardAmount > 0.0) {
+            debitGiftCardInternal(d, giftCardNumber.trim(), giftCardAmount, "Factura $number", seller)
+        }
+        val pending = if (cedula != null) customerDebt(cedula) else 0.0
+        d.setTransactionSuccessful()
+        return Receipt(
+            id, number, seller, customer ?: "Consumidor final", cedula ?: "", email ?: "",
+            isAffiliate, if (method == "CREDITO" && clampedInitialPay > 0.0) "CREDITO (ABONO ${money(clampedInitialPay)})" else method,
+            total, savings, received, change, pending, dateStr, linesApplied
+        )
+    } finally {
+        d.endTransaction()
+    }
     }
 
     fun getReceiptBySaleId(saleId: Long): Receipt? {
-        val saleRow = readableDatabase.rawQuery("SELECT id,number,seller,customer,cedula,email,total,method,received,change,date,status FROM sales WHERE id=? LIMIT 1", arrayOf(saleId.toString())).use { c ->
-            if (!c.moveToFirst()) null else Array(12) { i -> c.getString(i) ?: "" }
-        } ?: return null
-        val lines = readableDatabase.rawQuery("SELECT product_id,name,qty,price,tax,discount,line_total FROM sale_items WHERE sale_id=? ORDER BY id ASC", arrayOf(saleId.toString())).use { c ->
-            buildList {
-                while (c.moveToNext()) {
-                    val isInst = c.isNull(0); val pid = if (isInst) -c.getLong(0) else c.getLong(0)
-                    val name = c.getString(1); val qty = c.getDouble(2)
-                    val price = c.getDouble(3); val tax = c.getDouble(4); val disc = c.getDouble(5)
-                    add(CartLine(pid, name, qty, price, tax, disc, discountScope = "GENERAL", description = if (isInst) "Instantáneo" else if (disc > 0.0) "Desc. ${disc.toInt()}%" else "Estándar", isInstant = isInst))
+    val cols = readableDatabase.rawQuery("PRAGMA table_info(sales)", null).use { c ->
+        val set = mutableSetOf<String>()
+        while (c.moveToNext()) set.add(c.getString(c.getColumnIndexOrThrow("name")))
+        set
+    }
+    val hasSavingsCol = "savings" in cols
+    val selectSql = if (hasSavingsCol) {
+        "SELECT id,number,seller,customer,cedula,email,total,method,received,change,date,status,savings FROM sales WHERE id=? LIMIT 1"
+    } else {
+        "SELECT id,number,seller,customer,cedula,email,total,method,received,change,date,status FROM sales WHERE id=? LIMIT 1"
+    }
+    val rowSize = if (hasSavingsCol) 13 else 12
+    val saleRow = readableDatabase.rawQuery(selectSql, arrayOf(saleId.toString())).use { c ->
+        if (!c.moveToFirst()) null else Array(rowSize) { i -> c.getString(i) ?: "" }
+    } ?: return null
+
+    var itemsSavingsSum = 0.0
+    val lines = readableDatabase.rawQuery("SELECT product_id,name,qty,price,tax,discount,line_total FROM sale_items WHERE sale_id=? ORDER BY id ASC", arrayOf(saleId.toString())).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                val isInst = c.isNull(0); val pid = if (isInst) -c.getLong(0) else c.getLong(0)
+                val name = c.getString(1); val qty = c.getDouble(2)
+                val price = c.getDouble(3); val tax = c.getDouble(4); val disc = c.getDouble(5)
+                val lineTotal = c.getDouble(6)
+                val gross = qty * price
+                val lineSaving = when {
+                    disc > 0.0 -> disc
+                    gross > lineTotal -> (gross - lineTotal).coerceAtLeast(0.0)
+                    else -> 0.0
                 }
+                itemsSavingsSum += lineSaving
+                add(CartLine(pid, name, qty, price, tax, disc, discountScope = "GENERAL", description = if (isInst) "Instantáneo" else if (disc > 0.0) "Desc. ${disc.toInt()}%" else "Estándar", isInstant = isInst))
             }
         }
-        val ced = saleRow[4]; val email = saleRow[5]; val customer = saleRow[3].ifBlank { "Consumidor final" }
-        val pending = if (ced.isNotBlank()) customerDebt(ced) else 0.0
-        return Receipt(saleRow[0].toLong(), saleRow[1], saleRow[2], customer, ced, email, ced.isNotBlank() && !customer.equals("Consumidor final", ignoreCase = true), saleRow[7], saleRow[6].toDoubleOrNull() ?: 0.0, 0.0, saleRow[8].toDoubleOrNull() ?: 0.0, saleRow[9].toDoubleOrNull() ?: 0.0, pending, saleRow[10], lines)
     }
+
+    val savedHeader = if (hasSavingsCol) (saleRow[12].toDoubleOrNull() ?: 0.0) else 0.0
+    val savings = if (savedHeader > 0.0) savedHeader else itemsSavingsSum
+
+    val ced = saleRow[4]; val email = saleRow[5]; val customer = saleRow[3].ifBlank { "Consumidor final" }
+    val pending = if (ced.isNotBlank()) customerDebt(ced) else 0.0
+    return Receipt(
+        saleRow[0].toLong(), saleRow[1], saleRow[2], customer, ced, email,
+        ced.isNotBlank() && !customer.equals("Consumidor final", ignoreCase = true),
+        saleRow[7], saleRow[6].toDoubleOrNull() ?: 0.0, savings,
+        saleRow[8].toDoubleOrNull() ?: 0.0, saleRow[9].toDoubleOrNull() ?: 0.0,
+        pending, saleRow[10], lines
+    )
+}
+
 
     fun deleteSale(id: Long) {
         val d = writableDatabase; d.beginTransaction()
