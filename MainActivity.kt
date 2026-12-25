@@ -2957,15 +2957,19 @@ class MainActivity : Activity() {
             val tr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             fun tdCell(txt: String, w: Float, align: Int = Gravity.START) = TextView(this).apply { text = txt; textSize = 11.5f; gravity = align; setTextColor(ink); background = cellBg(); setPadding(dp(5f), dp(6f), dp(5f), dp(6f)); layoutParams = LinearLayout.LayoutParams(0, -2, w) }
             val qtyTxt = if (l.qty % 1.0 == 0.0) l.qty.toInt().toString() else String.format(Locale.US, "%.2f", l.qty)
-            val grossLine = (l.price * l.qty).coerceAtLeast(0.01)
+                        val grossLine = (l.price * l.qty).coerceAtLeast(0.01)
+            val descText = l.resolvedDescription()
             val discPct = if (l.discount > 0.0) ((l.discount / grossLine) * 100.0) else 0.0
             val taxPart = if (l.tax > 0.0) "+${Math.round(l.tax)}%" else ""
             val discPart = when {
                 l.discount <= 0.0 -> ""
+                descText.contains("3x2", ignoreCase = true) || descText.contains("3×2", ignoreCase = true) -> "3x2"
+                descText.contains("2", ignoreCase = true) && descText.contains("15%", ignoreCase = true) -> "2º-15%"
                 discPct >= 1.0 -> "-${Math.round(discPct)}%"
                 else -> "-desc"
             }
             val taxTxt = listOf(taxPart, discPart).filter { it.isNotEmpty() }.joinToString("/").ifEmpty { "0%" }
+
             tr.addView(tdCell(qtyTxt, 0.75f, Gravity.CENTER))
             tr.addView(tdCell("${l.name}\n${l.resolvedDescription()}", 2.35f))
             tr.addView(tdCell(fmtInvoiceMoney(l.price), 1.0f, Gravity.END))
