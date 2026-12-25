@@ -2948,7 +2948,7 @@ class MainActivity : Activity() {
         if (line2.isNotBlank()) meta.addView(TextView(this).apply { text = line2; textSize = 12f; setTextColor(ink) })
         addCell(meta)
 
-        val tbl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = cellBg() }
+                val tbl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = cellBg() }
         val th = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = cellBg(Color.rgb(243, 244, 246)) }
         fun thCell(txt: String, w: Float, align: Int = Gravity.START) = TextView(this).apply { text = txt; textSize = 11.5f; gravity = align; setTextColor(ink); setTypeface(null, Typeface.BOLD); background = cellBg(Color.rgb(243, 244, 246)); setPadding(dp(5f), dp(6f), dp(5f), dp(6f)); layoutParams = LinearLayout.LayoutParams(0, -2, w) }
         th.addView(thCell("Cant.", 0.75f, Gravity.CENTER)); th.addView(thCell("Descripción", 2.35f)); th.addView(thCell("P.Unit", 1.0f, Gravity.END)); th.addView(thCell("Imp.", 0.7f, Gravity.CENTER)); th.addView(thCell("Total", 1.1f, Gravity.END))
@@ -2957,8 +2957,20 @@ class MainActivity : Activity() {
             val tr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             fun tdCell(txt: String, w: Float, align: Int = Gravity.START) = TextView(this).apply { text = txt; textSize = 11.5f; gravity = align; setTextColor(ink); background = cellBg(); setPadding(dp(5f), dp(6f), dp(5f), dp(6f)); layoutParams = LinearLayout.LayoutParams(0, -2, w) }
             val qtyTxt = if (l.qty % 1.0 == 0.0) l.qty.toInt().toString() else String.format(Locale.US, "%.2f", l.qty)
-            val taxTxt = when { l.tax > 0.0 && l.discount > 0.0 -> "+${l.tax.toInt()}%/-${l.discount.toInt()}%"; l.discount > 0.0 -> "-${l.discount.toInt()}%"; l.tax > 0.0 -> "${l.tax.toInt()}%"; else -> "0" }
-            tr.addView(tdCell(qtyTxt, 0.75f, Gravity.CENTER)); tr.addView(tdCell("${l.name}\n${l.resolvedDescription()}", 2.35f)); tr.addView(tdCell(fmtInvoiceMoney(l.price), 1.0f, Gravity.END)); tr.addView(tdCell(taxTxt, 0.7f, Gravity.CENTER)); tr.addView(tdCell(fmtInvoiceMoney(l.total), 1.1f, Gravity.END))
+            val grossLine = (l.price * l.qty).coerceAtLeast(0.01)
+            val discPct = if (l.discount > 0.0) ((l.discount / grossLine) * 100.0) else 0.0
+            val taxPart = if (l.tax > 0.0) "+${Math.round(l.tax)}%" else ""
+            val discPart = when {
+                l.discount <= 0.0 -> ""
+                discPct >= 1.0 -> "-${Math.round(discPct)}%"
+                else -> "-desc"
+            }
+            val taxTxt = listOf(taxPart, discPart).filter { it.isNotEmpty() }.joinToString("/").ifEmpty { "0%" }
+            tr.addView(tdCell(qtyTxt, 0.75f, Gravity.CENTER))
+            tr.addView(tdCell("${l.name}\n${l.resolvedDescription()}", 2.35f))
+            tr.addView(tdCell(fmtInvoiceMoney(l.price), 1.0f, Gravity.END))
+            tr.addView(tdCell(taxTxt, 0.7f, Gravity.CENTER))
+            tr.addView(tdCell(fmtInvoiceMoney(l.total), 1.1f, Gravity.END))
             tbl.addView(tr)
         }
         addCell(tbl)
@@ -2971,6 +2983,7 @@ class MainActivity : Activity() {
         if (invoiceFieldEnabled("inv_show_savings") && r.savings > 0.0) sumBox.addView(TextView(this).apply { text = "Ahorro aplicado: ${fmtInvoiceMoney(r.savings)}"; textSize = 12f; gravity = Gravity.END; setTextColor(redPure); setTypeface(null, Typeface.BOLD) })
         if (invoiceFieldEnabled("inv_show_pending") && r.pendingBalance > 0.0) sumBox.addView(TextView(this).apply { text = "Saldo pendiente: ${fmtInvoiceMoney(r.pendingBalance)}"; textSize = 12f; gravity = Gravity.END; setTextColor(redPure); setTypeface(null, Typeface.BOLD) })
         addCell(sumBox)
+
 
         val ftr = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = cellBg(); setPadding(dp(10f), dp(8f), dp(10f), dp(10f)) }
         if (invoiceFieldEnabled("inv_show_barcode")) {
